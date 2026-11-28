@@ -1,0 +1,16 @@
+{
+  "name": "walltablet-helios-engine-build",
+  "private": true,
+  "type": "module",
+  "description": "Build-time-only workspace. Bundles the vendored Helios scene/core engine (vendor/helios-src, pinned to upstream tag 2026.8.0 / commit 583787395dd54e3872db2b12def6ed49406051fd) into a single standalone ES module. Not used at runtime — the Apache/PHP container never runs Node.",
+  "scripts": {
+    "build": "vite build"
+  },
+  "dependencies": {
+    "polygon-clipping": "^0.15.7"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0",
+    "vite": "^5.4.0"
+  }
+}

@@ -1,0 +1,627 @@
+/* Walltablet — schlankes, dunkles Kiosk-UI. Nur opacity/transform animiert. */
+
+:root {
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+  --accent: #4fb3ff;
+  --accent-green: #3ddc84;
+  --chip-bg: rgba(10, 14, 20, 0.62);
+  --text: #f4f6f8;
+  --text-dim: #b8c2cc;
+  --text-dim-warn: #e4e888;
+  --text-dim-center-info: #23b3d3;
+  --text-dim-top: #d3238f;
+  --danger: #e5484d;
+  --fade-ms: 700ms;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #000;
+  color: var(--text);
+  font-family: -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body { position: fixed; inset: 0; }
+
+.layer {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity var(--fade-ms) ease;
+  pointer-events: none;
+}
+
+.layer.visible {
+  opacity: 1;
+  visibility: visible;
+}
+
+.layer.interactive { pointer-events: auto; }
+
+@media (prefers-reduced-motion: reduce) {
+  .layer, .slide { transition: none !important; }
+}
+
+/* ---------- Slideshow ---------- */
+
+#layer-slideshow { background: #000; z-index: 1; }
+
+.slide {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  /* contain, not cover: the whole photo must always stay visible — a
+     letterboxed black bar (matches #layer-slideshow's background) beats
+     cropping off part of the image. */
+  object-fit: contain;
+  opacity: 0;
+  transition: opacity var(--fade-ms) ease;
+}
+
+.slide.showing { opacity: 1; }
+
+.photo-info {
+  position: absolute;
+  left: calc(var(--safe-l) + 16px);
+  bottom: calc(var(--safe-b) + 16px);
+  background: var(--chip-bg);
+  backdrop-filter: blur(6px);
+  border-radius: 12px;
+  padding: 8px 18px;
+  font-size: 1.3rem;
+  color: var(--text-dim);
+  pointer-events: none;
+}
+
+.photo-info[hidden] { display: none; }
+
+/* Independent HA-driven note #2 (input_text.walltablet_note_bottom) — same
+   size/style as .photo-info, stacked in the row directly above it. Fixed
+   offset rather than flowing dynamically off .photo-info's actual height,
+   so its position doesn't jump depending on whether a date is shown. */
+.note-top {
+  font-weight: 700;
+  color: var(--text-dim-top);
+}
+
+.note-bottom {
+  position: absolute;
+  left: calc(var(--safe-l) + 16px);
+  bottom: calc(var(--safe-b) + 16px + 52px);
+  background: var(--chip-bg);
+  backdrop-filter: blur(6px);
+  border-radius: 12px;
+  padding: 8px 18px;
+  font-size: 1.8rem;
+  font-weight: 700;
+  color: var(--text-dim-warn);
+  pointer-events: none;
+}
+
+.note-bottom[hidden] { display: none; }
+
+/* Independent HA-driven note #3 (input_text.walltablet_note_center) — big,
+   centered over the photo. Not the same thing as 'message' mode: this stays
+   an overlay on top of whatever's already showing, not a full-screen replacement. */
+.note-center {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  max-width: 80%;
+  text-align: center;
+  background: var(--chip-bg);
+  backdrop-filter: blur(8px);
+  border-radius: 22px;
+  padding: 28px 44px;
+  font-size: 2.4rem;
+  font-weight: 700;
+  color: var(--text-dim-center-info);
+  pointer-events: none;
+}
+
+.note-center[hidden] { display: none; }
+
+/* ---------- Camera motion view ---------- */
+
+#layer-camera-motion { background: #000; z-index: 1; }
+
+.camera-grid {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  gap: 4px;
+  background: #000;
+}
+
+.camera-grid[data-count="1"] { grid-template-columns: 1fr; grid-template-rows: 1fr; }
+.camera-grid[data-count="2"] { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr; }
+.camera-grid[data-count="3"],
+.camera-grid[data-count="4"] { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
+
+.camera-cell {
+  position: relative;
+  overflow: hidden;
+  background: #000;
+}
+
+.camera-cell img {
+  width: 100%;
+  height: 100%;
+  /* cover, not contain: a security snapshot should fill its tile —
+     unlike .slide, there's no personal-photo content to protect from cropping. */
+  object-fit: cover;
+  display: block;
+}
+
+.camera-cell-label {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  background: var(--chip-bg);
+  backdrop-filter: blur(6px);
+  border-radius: 10px;
+  padding: 4px 12px;
+  font-size: 1rem;
+  color: var(--text);
+}
+
+/* PTZ preset buttons (camera_motion.cameras.*.ptz) — bottom-left, stacked
+   just above .camera-cell-label: the top of the tile is already taken by
+   the overlay-top chip row (+ the camera-toggle buttons and note-top,
+   whose combined height varies), and the bottom-right corner belongs to
+   the menu-toggle button, hence the generous `right` inset. #layer-camera-
+   motion is click-through by default (see applyMode's setLayerVisible
+   call), so this needs its own pointer-events opt-in like #chip-power. */
+.camera-ptz-row {
+  position: absolute;
+  left: 10px;
+  right: 100px;
+  bottom: 54px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+.camera-ptz-btn {
+  background: var(--chip-bg);
+  backdrop-filter: blur(6px);
+  border: none;
+  border-radius: 10px;
+  padding: 6px 12px;
+  font-size: 0.85rem;
+  color: var(--text);
+  cursor: pointer;
+}
+.camera-ptz-btn:active { transform: scale(0.96); }
+.camera-ptz-btn.state-pending { opacity: 0.6; }
+.camera-ptz-btn.state-error { border: 1px solid var(--danger); }
+
+/* ---------- Helios ---------- */
+
+#layer-helios { background: #05070a; z-index: 2; }
+body[data-helios-photo-blend="on"] #layer-helios { background: transparent; }
+#helios-host { position: absolute; inset: 0; }
+
+/* The vendored renderer (vendor/helios-src/scene/renderer.ts) builds these
+   elements itself and only ever sets their transform/transformOrigin inline
+   — it relies on the original card's own CSS for positioning, which wasn't
+   vendored (only scene/+core/ TS was, see NOTICE.md). Without this,
+   .scene-ground-holder sits in normal document flow at its raw (very large)
+   ground-canvas pixel size, pushing .scene-svg (buildings, sun arc) far
+   below the visible viewport — the flat, cut-off-looking map bug. */
+.scene-ground-holder {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.scene-ground-holder .ground,
+.scene-ground-holder .ground-fade {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+.scene-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* ---------- Overlay (temperature/power/buttons) ---------- */
+
+#layer-overlay { z-index: 3; }
+
+.overlay-top {
+  position: absolute;
+  top: calc(var(--safe-t) + 16px);
+  left: calc(var(--safe-l) + 16px);
+  /* Leaves room for .btn-eye, which sits fixed in the same corner but
+     outside this layer (see below) so it survives layer-overlay hiding. */
+  right: calc(var(--safe-r) + 16px + 68px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.overlay-top-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
+/* Camera view active (body[data-camera-motion="on"], set in app.js applyMode):
+   hide the chip row so the camera tiles are unobstructed. .btn-eye sits
+   outside #layer-overlay and is not affected. */
+body[data-camera-motion="on"] .overlay-top-row { display: none; }
+
+.camera-toggle-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Manual per-camera show/hide, independent of motion (see app.js
+   manuallyActiveCameras) — highlighted the same way as the currently-shown
+   camera(s), whatever the reason they're shown. Sits in the same
+   pointer-events:none overlay row as chip-power, so needs the same opt-in. */
+.camera-toggle-btn {
+  pointer-events: auto;
+  background: var(--chip-bg);
+  backdrop-filter: blur(6px);
+  border: none;
+  border-radius: 14px;
+  padding: 10px 16px;
+  min-height: 48px;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+}
+.camera-toggle-btn:active { transform: scale(0.96); }
+.camera-toggle-btn.state-on { background: rgba(61, 220, 132, 0.28); border: 1px solid var(--accent-green); }
+
+.chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--chip-bg);
+  backdrop-filter: blur(6px);
+  border-radius: 14px;
+  padding: 10px 16px;
+  font-size: 1.4rem;
+  font-variant-numeric: tabular-nums;
+  min-height: 48px;
+}
+
+/* Author CSS (this rule) always beats the browser's built-in [hidden]
+   styling for the same element, regardless of selector specificity — so
+   .chip's own `display: flex` silently defeated the `hidden` attribute on
+   #note-top until this explicit override existed. chip-temp/chip-power
+   never hit this because they're never actually toggled hidden. */
+.chip[hidden] { display: none; }
+
+.chip-icon { font-size: 1.3rem; }
+
+/* Wind direction arrow — rotated once per poll via JS, no continuous animation. */
+.wind-arrow {
+  transform-box: fill-box;   /* rotate around the SVG's own center, not the viewport origin */
+  transform-origin: center;
+  transition: transform 0.4s ease;
+  flex-shrink: 0;
+}
+.chip-icon-solar { color: #f5c518; }
+.chip-value.unavailable { color: var(--text-dim); }
+
+.chip-sep {
+  display: block;
+  width: 1px;
+  height: 1.2em;
+  background: rgba(255, 255, 255, 0.25);
+  margin: 0 4px;
+  flex-shrink: 0;
+}
+
+/* ---------- Calendar chip ---------- */
+
+/* #chip-calendar sits inside layer-overlay, which is click-through by
+   default (see #chip-power's comment above) — opt back in so tapping it
+   opens the full overview (see app.js openCalendarOverview()). */
+#chip-calendar {
+  pointer-events: auto;
+  max-width: 360px;
+  cursor: pointer;
+  /* --calendar-accent is set per-rotated-event in app.js renderCalendarChip()
+     (trash category color, or the source's accent_color otherwise) — a
+     border rather than a background fill, deliberately: an earlier version
+     tinted the whole chip background with the accent color, which read
+     fine on a dark photo but washed out white text whenever the slideshow
+     background was bright. The chip's normal dark/blurred .chip background
+     keeps doing the legibility work regardless of what's behind it; the
+     border is purely the category indicator on top. */
+  border: 2px solid var(--calendar-accent, transparent);
+}
+#chip-calendar:active { transform: scale(0.96); }
+#chip-calendar .chip-value {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* #chip-power sits inside layer-overlay, which is click-through by design
+   (see .overlay-buttons-wrap's comment) — opt this one chip back in so
+   tapping it can toggle mode (slideshow <-> helios, see app.js). */
+#chip-power {
+  pointer-events: auto;
+  cursor: pointer;
+}
+#chip-power:active { transform: scale(0.96); }
+#chip-power.state-pending { opacity: 0.6; }
+#chip-power.state-error { border: 1px solid var(--danger); }
+
+.offline-badge {
+  margin-left: auto;
+  background: rgba(229, 72, 77, 0.85);
+  color: #fff;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 0.95rem;
+}
+
+/* Fixed + high z-index, deliberately outside every .layer's opacity/visibility
+   toggling (see index.html) — must keep working even while buttons_visible
+   is off and layer-overlay itself is hidden. Below .confirm-dialog (10) so a
+   confirmation prompt still covers it like everything else. */
+.btn-eye {
+  position: fixed;
+  top: calc(var(--safe-t) + 16px);
+  right: calc(var(--safe-r) + 16px);
+  z-index: 8;
+  width: 52px;
+  height: 52px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--chip-bg);
+  backdrop-filter: blur(6px);
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.btn-eye:active { transform: scale(0.96); }
+.btn-eye .eye-slash { display: none; }
+.btn-eye.eye-closed .eye-slash { display: block; }
+.btn-eye.state-pending { opacity: 0.6; }
+.btn-eye.state-error { border: 1px solid var(--danger); }
+
+.overlay-buttons-wrap {
+  /* layer-overlay itself is click-through so slideshow taps reach layer-slideshow
+     underneath; this is the one part of it that should still be tappable. */
+  pointer-events: auto;
+  position: absolute;
+  right: calc(var(--safe-r) + 16px);
+  bottom: calc(var(--safe-b) + 16px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: flex-end;
+}
+
+.overlay-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 20px; /* between category groups — wider than the in-group gap below */
+  align-items: flex-end;
+}
+
+/* Collapsed by default — see app.js "menu" state. A tap on .btn-menu reveals
+   this; it re-hides itself after 60s of no interaction. */
+.overlay-buttons.collapsed { display: none; }
+
+/* Camera toggle buttons + hamburger side by side at the bottom of the wrap. */
+.overlay-bottom-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.btn-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: flex-end;
+  padding: 12px;
+  border-radius: 18px;
+  border: 1.5px solid transparent;
+}
+
+/* Cycles automatically, however many categories button_categories defines —
+   no per-category-slug CSS to maintain when a category is added/removed. */
+.btn-group:nth-child(4n+1) { border-color: rgba(168, 130, 255, 0.55); } /* violet */
+.btn-group:nth-child(4n+2) { border-color: rgba(255, 176, 59, 0.55); }  /* amber */
+.btn-group:nth-child(4n+3) { border-color: rgba(64, 214, 214, 0.55); }  /* teal */
+.btn-group:nth-child(4n+4) { border-color: rgba(255, 122, 168, 0.55); } /* pink */
+
+.btn-group-title {
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+  padding: 0 0 2px;
+}
+
+/* .btn.btn-menu (not just .btn-menu): needs to outrank the plain .btn rule
+   below despite coming first in the file — same specificity would otherwise
+   let .btn's min-width: 200px win by source order and squash the circle. */
+.btn.btn-menu {
+  min-width: 0;
+  width: 76px;
+  height: 76px;
+  padding: 0;
+  font-size: 2rem;
+  border-radius: 50%;
+  align-self: flex-end; /* stay round/compact even where the wrap stretches (portrait) */
+}
+
+.btn {
+  min-width: 200px;
+  min-height: 56px;
+  padding: 12px 22px;
+  font-size: 1.15rem;
+  font-weight: 600;
+  border: none;
+  border-radius: 16px;
+  background: var(--chip-bg);
+  backdrop-filter: blur(6px);
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.btn:active { transform: scale(0.96); }
+/* Blue = automation trigger (effectively always "on" — reflects the HA
+   automation's enabled state, not a real toggle). Green = an actual
+   light/switch toggle that's genuinely on right now. See app.js
+   renderButtons(), which picks the class per button by `kind`. */
+.btn.state-on { background: rgba(79, 179, 255, 0.35); border: 1px solid var(--accent); }
+.btn.state-on-green { background: rgba(61, 220, 132, 0.28); border: 1px solid var(--accent-green); }
+.btn.state-pending { opacity: 0.6; }
+.btn.state-error { border: 1px solid var(--danger); }
+.btn.state-unavailable { opacity: 0.4; }
+.btn.btn-danger { background: var(--danger); color: #fff; }
+.btn.btn-secondary { background: rgba(255,255,255,0.12); }
+
+@media (orientation: portrait) {
+  .overlay-top-row { flex-wrap: wrap; }
+  .overlay-buttons-wrap { left: calc(var(--safe-l) + 16px); align-items: stretch; }
+  .overlay-buttons { align-items: stretch; }
+  .btn-group { align-items: stretch; }
+  .btn:not(.btn-menu) { min-width: 0; }
+}
+
+/* ---------- Message ---------- */
+
+#layer-message {
+  z-index: 5;
+  background: color-mix(in srgb, var(--accent) 22%, #05070a 78%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: calc(var(--safe-t) + 24px) calc(var(--safe-r) + 32px) calc(var(--safe-b) + 24px) calc(var(--safe-l) + 32px);
+}
+
+.message-icon { font-size: 4.5rem; margin-bottom: 12px; }
+.message-title { font-size: 2.6rem; font-weight: 700; margin-bottom: 16px; }
+.message-text { font-size: 1.6rem; color: var(--text-dim); max-width: 90%; }
+
+/* ---------- Blank ---------- */
+
+#layer-blank { z-index: 6; background: #000; }
+
+/* ---------- Confirm dialog ---------- */
+
+.confirm-dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  background: rgba(0,0,0,0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.confirm-dialog[hidden] { display: none; }
+
+.confirm-box {
+  background: #14181f;
+  border-radius: 20px;
+  padding: 32px;
+  max-width: 480px;
+  width: 88%;
+  text-align: center;
+}
+
+.confirm-box p { font-size: 1.3rem; margin: 0 0 24px; }
+.confirm-actions { display: flex; gap: 16px; justify-content: center; }
+.confirm-actions .btn { flex: 1; }
+
+/* ---------- Calendar overview dialog ---------- */
+
+.calendar-box {
+  max-width: 560px;
+  text-align: left;
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.calendar-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+.calendar-dialog-header h2 { margin: 0; font-size: 1.4rem; }
+
+.btn-close {
+  background: none;
+  border: none;
+  color: var(--text);
+  font-size: 1.8rem;
+  line-height: 1;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+.calendar-list { overflow-y: auto; }
+
+.calendar-day-heading {
+  margin: 20px 0 8px;
+  font-size: 1.05rem;
+  color: var(--text-dim);
+}
+.calendar-day-heading:first-child { margin-top: 0; }
+
+.calendar-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 8px 0 8px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  /* --calendar-accent is set per-row in app.js renderCalendarOverview() —
+     same category/source color as the chip, so the overview reads as one
+     consistent color language with it. */
+  border-left: 4px solid var(--calendar-accent, transparent);
+}
+.calendar-row-time {
+  min-width: 64px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+}
+.calendar-row-icon { font-size: 1.1rem; }
+.calendar-row-text { flex: 1; }
+
+.calendar-empty { color: var(--text-dim); text-align: center; }

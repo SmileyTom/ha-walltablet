@@ -1,0 +1,19 @@
+# Secrets & local config
+config/config.php
+config/.env
+.env
+*.env
+
+# Runtime cache (regenerated automatically)
+cache/*
+!cache/.gitkeep
+
+# Build tooling
+build-helios/node_modules/
+
+# OS cruft
+.DS_Store
+
+# local backups
+*.bak-*
+*.bak

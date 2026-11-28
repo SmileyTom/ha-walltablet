@@ -1,0 +1,1089 @@
+'use strict';
+
+/**
+ * Walltablet SPA — no framework, no build step. Polls state.php, diff-
+ * renders only what changed, and switches between five full-screen
+ * layers (slideshow / helios / overlay / message / blank) that stay
+ * mounted and get paused rather than destroyed, so returning to a mode
+ * is instant.
+ */
+
+const API_BASE = '/walltablet/api';
+const POLL_BASE_MS = 4000;
+const POLL_MAX_MS = 60000;
+const SLIDE_INTERVAL_MS_FALLBACK = 45000; // used only until backgrounds.php's interval_ms is known
+// 'random' or 'sequential'. No HA helper drives this yet (see README
+// "Bekannte Einschränkungen") — flip this constant to change the default.
+const SLIDESHOW_ORDER = 'random';
+const MESSAGE_EXPIRY_CHECK_MS = 5000;
+const BUTTON_BUSY_MS = 1500;
+const MENU_AUTO_HIDE_MS_FALLBACK = 60000; // used only until state.php's menu_auto_hide_seconds is known
+const CAMERA_SNAPSHOT_INTERVAL_MS_FALLBACK = 2000; // used only until state.php's camera_snapshot_interval_seconds is known
+const CAMERA_GRID_MAX_CELLS = 4;
+const VISIBILITY_TOGGLE_BUTTON_ID = '_buttons_visible_toggle'; // matches ActionRegistry::VISIBILITY_TOGGLE_ID
+const MODE_TOGGLE_BUTTON_ID = '_mode_toggle'; // matches ActionRegistry::MODE_TOGGLE_ID
+const CAMERA_MOTION_HOLD_MS_FALLBACK = 10000; // used only until state.php's camera_motion_hold_seconds is known
+
+// 16-Punkt-Kompass (deutsche Bezeichnungen) → Grad. Pfeil zeigt zur Windquelle
+// (meteorologische Konvention: "SW" = Wind kommt aus SW, Pfeil zeigt nach SW).
+const WIND_DIR_DEGREES = {
+  'N':0,'NNO':22.5,'NO':45,'ONO':67.5,
+  'O':90,'OSO':112.5,'SO':135,'SSO':157.5,
+  'S':180,'SSW':202.5,'SW':225,'WSW':247.5,
+  'W':270,'WNW':292.5,'NW':315,'NNW':337.5,
+};
+const CALENDAR_POLL_MS = 15 * 60 * 1000; // decoupled from POLL_BASE_MS — a calendar range query is heavier than a plain state read
+const CALENDAR_ROTATION_MS_FALLBACK = 5000; // used only until calendar.php's display.rotation_seconds is known
+const CALENDAR_CHIP_MAX_CHARS_FALLBACK = 42; // used only until calendar.php's display.max_chars is known
+
+const qs = (id) => document.getElementById(id);
+
+// ---------------------------------------------------------------- state --
+
+let lastEtag = null;
+let lastState = null;
+let lastRevision = null;
+let pollDelay = POLL_BASE_MS;
+let pollTimer = null;
+let currentRenderedMode = null;
+let modeBeforeMessage = 'dashboard';
+let messageUntilMs = null;
+let renderedButtonIds = null;
+const busyButtons = new Set();
+let menuExpanded = false;
+let menuHideTimer = null;
+let overlayWasVisible = false;
+let menuAutoHideMs = MENU_AUTO_HIDE_MS_FALLBACK;
+let cameraSnapshotIntervalMs = CAMERA_SNAPSHOT_INTERVAL_MS_FALLBACK;
+let cameraMotionHoldMs = CAMERA_MOTION_HOLD_MS_FALLBACK;
+let renderedCameraIds = null; // signature of the currently-built camera grid, for diffing (like renderedButtonIds)
+const cameraRefreshTimers = new Map(); // camera id -> interval id
+const cameraLastMotionAt = new Map(); // camera id -> timestamp (ms) this camera was last reported "on"
+const manuallyActiveCameras = new Set(); // camera ids force-shown via the top-row toggle buttons, independent of motion
+let renderedCameraToggleIds = null; // signature of the currently-built toggle-button row, for diffing
+let slideshowPaused = false; // tracks the unified pause reason (message/blank/camera motion) below
+
+let calendarEtag = null;
+let calendarEvents = [];
+let calendarSignature = null; // dedupe re-applies that changed nothing, so rotation doesn't restart pointlessly
+let calendarRotationIndex = 0;
+let calendarRotationMs = CALENDAR_ROTATION_MS_FALLBACK;
+let calendarChipMaxChars = CALENDAR_CHIP_MAX_CHARS_FALLBACK;
+let calendarRotationTimer = null;
+let calendarPollTimer = null;
+
+let slideshowItems = [];
+let slideshowIndex = 0;
+let upcomingIndex = 0;
+let slideshowTimer = null;
+let slideIntervalMs = SLIDE_INTERVAL_MS_FALLBACK;
+let currentSlotIsA = true;
+let slideHistory = []; // indices shown before the current one, oldest first — "back" pops this
+const SLIDE_HISTORY_MAX = 50;
+const photoInfoCache = new Map(); // id -> {date, location} — avoids re-fetching EXIF for a revisited photo
+
+let heliosModule = null;
+let heliosLoading = null;
+
+// ------------------------------------------------------------- polling --
+
+async function pollState() {
+  try {
+    const headers = {};
+    if (lastEtag) headers['If-None-Match'] = lastEtag;
+    const res = await fetch(`${API_BASE}/state.php`, { headers, cache: 'no-store' });
+
+    if (res.status === 304) {
+      setOffline(false);
+      pollDelay = POLL_BASE_MS;
+      return;
+    }
+    if (!res.ok) throw new Error('http_' + res.status);
+
+    lastEtag = res.headers.get('ETag');
+    const data = await res.json();
+    pollDelay = POLL_BASE_MS;
+    setOffline(!!data.stale);
+    applyState(data);
+  } catch (err) {
+    setOffline(true);
+    pollDelay = Math.min(pollDelay * 2, POLL_MAX_MS);
+  } finally {
+    scheduleNextPoll();
+  }
+}
+
+function scheduleNextPoll() {
+  clearTimeout(pollTimer);
+  if (document.hidden) return; // resumed by the visibilitychange listener below
+  pollTimer = setTimeout(pollState, pollDelay);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearTimeout(pollTimer);
+    clearTimeout(calendarPollTimer);
+  } else {
+    pollDelay = POLL_BASE_MS;
+    pollState();
+    fetchCalendar();
+  }
+});
+
+function setOffline(isOffline) {
+  const badge = qs('offline-badge');
+  const wasHidden = badge.hidden;
+  badge.hidden = !isOffline;
+  if (wasHidden !== badge.hidden) {
+    // no-op beyond the attribute flip — kept as an explicit branch so a
+    // future "last seen" timestamp can hook in without touching callers.
+  }
+}
+
+// ---------------------------------------------------------- apply state --
+
+function applyState(data) {
+  lastState = data;
+
+  if (typeof data.menu_auto_hide_seconds === 'number' && data.menu_auto_hide_seconds > 0) {
+    menuAutoHideMs = data.menu_auto_hide_seconds * 1000;
+  }
+  if (typeof data.camera_snapshot_interval_seconds === 'number' && data.camera_snapshot_interval_seconds > 0) {
+    cameraSnapshotIntervalMs = data.camera_snapshot_interval_seconds * 1000;
+  }
+  if (typeof data.camera_motion_hold_seconds === 'number' && data.camera_motion_hold_seconds > 0) {
+    cameraMotionHoldMs = data.camera_motion_hold_seconds * 1000;
+  }
+
+  const mode = data.mode || 'dashboard';
+  const buttonsVisible = !!data.buttons_visible;
+  // Same rule as applyMode()'s showOverlay: dashboard always shows the
+  // overlay; slideshow/helios only show it (and thus the notes) while
+  // buttons_visible is on. Keeps the three notes in lockstep with the
+  // overlay they visually sit alongside instead of a separate on/off rule.
+  const notesVisible = mode === 'dashboard' || ((mode === 'slideshow' || mode === 'helios') && buttonsVisible);
+
+  updateChips(data.entities || {});
+  renderButtons(data.buttons || [], data.button_categories || {});
+  renderCameraToggleButtons(data.cameras || []);
+  updateMessage(data.message || {});
+  updateNotes(data.notes || {}, notesVisible);
+  updateVisibilityToggle(buttonsVisible);
+  reapplyCameraMotion();
+
+  if (currentRenderedMode === 'helios' && heliosModule) {
+    heliosModule.updateLive(data.helios_live || null);
+  }
+
+  if (data.revision !== lastRevision) {
+    lastRevision = data.revision;
+    loadBackgrounds();
+  }
+}
+
+// Three independent HA-driven notes (input_text.walltablet_note_*) — each
+// shows whenever its helper is non-empty, entirely independent of the
+// 'message' mode's full-screen takeover. See index.html for placement.
+function updateNotes(notes, overlayVisible) {
+  setNoteText('note-top', overlayVisible ? notes.top : '');
+  setNoteText('note-bottom', overlayVisible ? notes.bottom : '');
+  setNoteText('note-center', overlayVisible ? notes.center : '');
+}
+
+function setNoteText(id, text) {
+  const el = qs(id);
+  const value = text || '';
+  if (value === '') {
+    el.hidden = true;
+    return;
+  }
+  if (el.textContent !== value) el.textContent = value;
+  el.hidden = false;
+}
+
+function updateChips(entities) {
+  const temp = entities.outside_temperature || { available: false };
+  const tempEl = qs('chip-temp-value');
+  const tempText = temp.available ? `${Number(temp.state).toFixed(1)}${temp.unit || ''}` : '–';
+  if (tempEl.textContent !== tempText) tempEl.textContent = tempText;
+  tempEl.classList.toggle('unavailable', !temp.available);
+
+  const windSpeed = entities.wind_speed || { available: false };
+  const windDir   = entities.wind_direction || { available: false };
+  const windSepEl   = qs('chip-wind-sep');
+  const windIconEl  = qs('chip-wind-icon');
+  const windValueEl = qs('chip-wind-value');
+  if (windSpeed.available) {
+    const speedNum = Math.round(Number(windSpeed.state));
+    const unit = windSpeed.unit || 'km/h';
+    const dirText = windDir.available ? ` ${windDir.state}` : '';
+    const windText = `${speedNum}${unit}${dirText}`;
+    if (windValueEl.textContent !== windText) windValueEl.textContent = windText;
+    windValueEl.classList.remove('unavailable');
+    if (windDir.available) {
+      const deg = WIND_DIR_DEGREES[(windDir.state || '').trim().toUpperCase()];
+      if (deg !== undefined) windIconEl.style.transform = `rotate(${deg}deg)`;
+    }
+    windSepEl.hidden = false;
+    windIconEl.hidden = false;
+  } else {
+    windSepEl.hidden = true;
+    windIconEl.hidden = true;
+    windValueEl.textContent = '';
+  }
+
+  const powerGrid  = entities.power_grid  || { available: false };
+  const powerSolar = entities.power_solar || { available: false };
+  const gridEl  = qs('chip-power-grid-value');
+  const solarEl = qs('chip-power-solar-value');
+
+  function fmtPower(p) {
+    if (!p.available) return '–';
+    const w = Number(p.state);
+    const abs = Math.abs(w);
+    const s = abs >= 1000 ? `${(abs / 1000).toFixed(2)} kW` : `${Math.round(abs)} W`;
+    return w < 0 ? '↑ ' + s : s; // negative = Einspeisung ins Netz
+  }
+
+  const gridText  = fmtPower(powerGrid);
+  const solarText = fmtPower(powerSolar);
+  if (gridEl.textContent  !== gridText)  gridEl.textContent  = gridText;
+  if (solarEl.textContent !== solarText) solarEl.textContent = solarText;
+  gridEl.classList.toggle('unavailable',  !powerGrid.available);
+  solarEl.classList.toggle('unavailable', !powerSolar.available);
+
+  const water = entities.water_today || { available: false };
+  const waterSepEl   = qs('chip-water-sep');
+  const waterIconEl  = qs('chip-water-icon');
+  const waterValueEl = qs('chip-water-value');
+  if (water.available) {
+    const waterText = `${Number(water.state).toFixed(1)}${water.unit || 'L'}`;
+    if (waterValueEl.textContent !== waterText) waterValueEl.textContent = waterText;
+    waterSepEl.hidden = false;
+    waterIconEl.hidden = false;
+  } else {
+    waterSepEl.hidden = true;
+    waterIconEl.hidden = true;
+    waterValueEl.textContent = '';
+  }
+}
+
+function renderButtons(buttons, categoryLabels) {
+  // Include category/kind in the rebuild signature, not just ids — either
+  // changing (e.g. a config edit) needs a full re-group, not just a state sync.
+  const signature = buttons.map((b) => `${b.id}:${b.category}:${b.kind}`).join(',');
+  const container = qs('overlay-buttons');
+
+  if (signature !== renderedButtonIds) {
+    container.innerHTML = '';
+
+    const byCategory = new Map();
+    for (const b of buttons) {
+      const cat = b.category || '';
+      if (!byCategory.has(cat)) byCategory.set(cat, []);
+      byCategory.get(cat).push(b);
+    }
+
+    // Configured order first (categoryLabels is a plain object — for..in
+    // preserves string-key insertion order), then any leftover category
+    // that has buttons but no label (shouldn't normally happen).
+    const orderedCats = [
+      ...Object.keys(categoryLabels || {}).filter((c) => byCategory.has(c)),
+      ...[...byCategory.keys()].filter((c) => !(c in (categoryLabels || {}))),
+    ];
+
+    for (const cat of orderedCats) {
+      const group = document.createElement('div');
+      group.className = 'btn-group';
+
+      const label = categoryLabels?.[cat];
+      if (label) {
+        const title = document.createElement('div');
+        title.className = 'btn-group-title';
+        title.textContent = label;
+        group.appendChild(title);
+      }
+
+      for (const b of byCategory.get(cat)) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn';
+        btn.id = 'btn-' + b.id;
+        btn.textContent = b.label;
+        // Automation triggers stay blue (reflects the automation's enabled
+        // state, not a real toggle); everything else is green when "on".
+        btn.dataset.onClass = b.kind === 'automation_trigger' ? 'state-on' : 'state-on-green';
+        btn.addEventListener('click', () => onButtonTap(b.id, b.label, !!b.confirm));
+        group.appendChild(btn);
+      }
+
+      container.appendChild(group);
+    }
+
+    renderedButtonIds = signature;
+  }
+
+  for (const b of buttons) {
+    const btn = qs('btn-' + b.id);
+    if (!btn) continue;
+    btn.classList.toggle(btn.dataset.onClass, b.state === 'on');
+    btn.classList.toggle('state-unavailable', !b.available);
+    btn.disabled = !b.available;
+  }
+}
+
+// Always-visible eye icon (outside the buttons_visible-gated overlay by
+// design — see index.html/styles.css .btn-eye) that toggles
+// input_boolean.walltablet_buttons_visible directly from the tablet.
+function updateVisibilityToggle(visible) {
+  const btn = qs('btn-' + VISIBILITY_TOGGLE_BUTTON_ID);
+  btn.classList.toggle('eye-closed', !visible);
+  btn.setAttribute('aria-pressed', String(visible));
+  btn.setAttribute('aria-label', visible ? 'Anzeige ausblenden' : 'Anzeige einblenden');
+}
+
+// Buttons stay collapsed behind a menu toggle until tapped, then auto-hide
+// again after menuAutoHideMs (from config.php, via state.php) of no interaction.
+function toggleMenu() {
+  menuExpanded = !menuExpanded;
+  applyMenuState();
+  resetMenuAutoHideTimer();
+}
+
+function collapseMenu() {
+  if (!menuExpanded) return;
+  menuExpanded = false;
+  applyMenuState();
+  clearTimeout(menuHideTimer);
+}
+
+function applyMenuState() {
+  qs('overlay-buttons').classList.toggle('collapsed', !menuExpanded);
+  qs('menu-toggle').setAttribute('aria-expanded', String(menuExpanded));
+}
+
+function resetMenuAutoHideTimer() {
+  clearTimeout(menuHideTimer);
+  if (menuExpanded) {
+    menuHideTimer = setTimeout(collapseMenu, menuAutoHideMs);
+  }
+}
+
+function onButtonTap(id, label, confirm) {
+  resetMenuAutoHideTimer(); // tapping an action button counts as menu activity too
+  if (busyButtons.has(id)) return;
+  if (confirm) {
+    showConfirm(`„${label}“ wirklich ausführen?`, () => executeButton(id));
+  } else {
+    executeButton(id);
+  }
+}
+
+function showConfirm(text, onYes) {
+  qs('confirm-text').textContent = text;
+  const dialog = qs('confirm-dialog');
+  const yes = qs('confirm-yes');
+  const no = qs('confirm-no');
+  const cleanup = () => {
+    dialog.hidden = true;
+    yes.onclick = null;
+    no.onclick = null;
+  };
+  yes.onclick = () => { cleanup(); onYes(); };
+  no.onclick = cleanup;
+  dialog.hidden = false;
+}
+
+async function executeButton(id, btnOverride) {
+  busyButtons.add(id);
+  const btn = btnOverride || qs('btn-' + id);
+  btn?.classList.add('state-pending');
+  btn?.classList.remove('state-error');
+
+  try {
+    const res = await fetch(`${API_BASE}/action.php`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ button_id: id }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      flashError(btn);
+    }
+  } catch (err) {
+    flashError(btn);
+  } finally {
+    btn?.classList.remove('state-pending');
+    setTimeout(() => busyButtons.delete(id), BUTTON_BUSY_MS);
+  }
+}
+
+function flashError(btn) {
+  if (!btn) return;
+  btn.classList.add('state-error');
+  setTimeout(() => btn.classList.remove('state-error'), 2000);
+}
+
+// ------------------------------------------------------------- message --
+
+function updateMessage(msg) {
+  qs('message-title').textContent = msg.title || '';
+  qs('message-text').textContent = msg.text || '';
+  qs('message-icon').textContent = msg.icon || '';
+  document.documentElement.style.setProperty('--accent', msg.color || '#4fb3ff');
+  messageUntilMs = msg.until ? Date.parse(msg.until) : null;
+}
+
+setInterval(() => {
+  // Defensive client-side fallback only: Home Assistant is the source of
+  // truth for expiry (an automation flips walltablet_mode back). This just
+  // stops rendering a stale full-screen message locally if that automation
+  // is late or failed, without waiting for the next poll.
+  if (currentRenderedMode === 'message' && messageUntilMs && Date.now() > messageUntilMs) {
+    const buttonsVisible = lastState ? !!lastState.buttons_visible : true;
+    const activeCameras = activeCamerasFrom(lastState);
+    const cameraMotionActive = shouldShowCameraMotion(modeBeforeMessage, buttonsVisible, activeCameras);
+    updateCameraMotion(activeCameras, cameraMotionActive);
+    updateCameraToggleButtonStates(activeCameras);
+    applyMode(modeBeforeMessage, buttonsVisible, cameraMotionActive);
+  }
+}, MESSAGE_EXPIRY_CHECK_MS);
+
+// --------------------------------------------------------------- modes --
+
+function setLayerVisible(el, visible, interactive) {
+  el.classList.toggle('visible', visible);
+  el.setAttribute('aria-hidden', visible ? 'false' : 'true');
+  if (interactive !== undefined) el.classList.toggle('interactive', visible && interactive);
+}
+
+function applyMode(mode, buttonsVisible, cameraMotionActive) {
+  const prevMode = currentRenderedMode;
+
+  if (mode !== prevMode) {
+    if (prevMode !== 'message' && mode === 'message') modeBeforeMessage = prevMode || 'dashboard';
+    if (prevMode === 'helios' && mode !== 'helios') pauseHelios();
+    if (mode === 'helios') ensureHeliosLoaded().then(resumeHelios);
+    currentRenderedMode = mode;
+  }
+
+  const photoBlend = document.body.dataset.heliosPhotoBlend === 'on';
+  const showCameraMotion = !!cameraMotionActive;
+  const showSlideshow = !showCameraMotion && (mode === 'dashboard' || mode === 'slideshow' || mode === 'message'
+    || (mode === 'helios' && photoBlend));
+  const showHelios = mode === 'helios';
+  const showOverlay = mode === 'dashboard' || ((mode === 'slideshow' || mode === 'helios') && buttonsVisible);
+  const showMessage = mode === 'message';
+  const showBlank = mode === 'blank';
+
+  // Single source of truth for "why is the slideshow paused" — message/blank
+  // (a full-screen takeover) and camera motion (replaces the background
+  // outright) both want it paused, independent of each other and of mode
+  // transitions, so this compares against tracked state rather than diffing
+  // mode/cameraMotionActive separately (that produced races when motion
+  // started/ended without a mode change alongside it).
+  const shouldPauseSlideshow = mode === 'message' || mode === 'blank' || showCameraMotion;
+  if (shouldPauseSlideshow && !slideshowPaused) {
+    pauseSlideshow();
+    slideshowPaused = true;
+  } else if (!shouldPauseSlideshow && slideshowPaused) {
+    resumeSlideshow();
+    slideshowPaused = false;
+  }
+
+  // The menu always starts collapsed whenever the overlay (re)appears —
+  // never pop it open from a stale expanded state left over from before
+  // the overlay was last hidden.
+  if (showOverlay && !overlayWasVisible) collapseMenu();
+  overlayWasVisible = showOverlay;
+
+  // layer-slideshow is interactive whenever shown (tap-to-navigate); layer-overlay
+  // itself stays click-through (pointer-events:none) — only .overlay-buttons is
+  // clickable (see styles.css) so it doesn't blanket the whole screen and steal
+  // slideshow taps in 'dashboard' mode, where the overlay is always visible.
+  setLayerVisible(qs('layer-slideshow'), showSlideshow, showSlideshow);
+  setLayerVisible(qs('layer-camera-motion'), showCameraMotion);
+  setLayerVisible(qs('layer-helios'), showHelios);
+  setLayerVisible(qs('layer-overlay'), showOverlay);
+  setLayerVisible(qs('layer-message'), showMessage);
+  setLayerVisible(qs('layer-blank'), showBlank);
+
+  document.body.dataset.mode = mode;
+  // Lets styles.css hide the top chip row (temperature/power/calendar) while
+  // camera snapshots fill the screen; the eye button lives outside the
+  // overlay and therefore stays visible.
+  document.body.dataset.cameraMotion = showCameraMotion ? 'on' : 'off';
+}
+
+// ----------------------------------------------------------- slideshow --
+
+async function loadBackgrounds() {
+  try {
+    const res = await fetch(`${API_BASE}/backgrounds.php`);
+    if (!res.ok) return;
+    const data = await res.json();
+    slideshowItems = Array.isArray(data.items) ? data.items : [];
+    slideHistory = [];
+    slideshowIndex = SLIDESHOW_ORDER === 'random' && slideshowItems.length > 0
+      ? Math.floor(Math.random() * slideshowItems.length)
+      : 0;
+
+    if (typeof data.interval_ms === 'number' && data.interval_ms > 0 && data.interval_ms !== slideIntervalMs) {
+      slideIntervalMs = data.interval_ms;
+      if (slideshowTimer) startSlideshowTimer(); // re-arm with the new interval
+    }
+
+    if (slideshowItems.length > 0) showSlide(slideshowIndex);
+  } catch (err) {
+    // keep whatever was showing — a stale slideshow beats a blank one
+  }
+}
+
+function slotElement(type, isA) {
+  if (type === 'video') return isA ? qs('slide-video-a') : qs('slide-video-b');
+  return isA ? qs('slide-img-a') : qs('slide-img-b');
+}
+
+function hideAllSlides() {
+  for (const id of ['slide-img-a', 'slide-img-b', 'slide-video-a', 'slide-video-b']) {
+    qs(id).classList.remove('showing');
+  }
+  qs('slide-video-a').pause();
+  qs('slide-video-b').pause();
+}
+
+function showSlide(index) {
+  if (slideshowItems.length === 0) return;
+  const item = slideshowItems[index % slideshowItems.length];
+  const nextIsA = !currentSlotIsA;
+  const el = slotElement(item.type, nextIsA);
+
+  const reveal = () => {
+    hideAllSlides();
+    el.classList.add('showing');
+    currentSlotIsA = nextIsA;
+    if (item.type === 'video') el.play().catch(() => {});
+    updatePhotoInfo(item);
+  };
+
+  if (item.type === 'video') {
+    el.oncanplay = reveal;
+    el.src = item.url;
+    el.load();
+  } else {
+    el.onload = reveal;
+    el.src = item.url;
+  }
+
+  // Decide the *next* slide now (not at tick time) so the preloaded image and
+  // the one actually shown next always match — random pick each time rather
+  // than a single server-side shuffle replayed in a loop, so a tablet left
+  // running for days never repeats the same sequence.
+  upcomingIndex = pickNextIndex(index);
+  preloadNext(upcomingIndex);
+}
+
+async function updatePhotoInfo(item) {
+  const el = qs('photo-info');
+  if (item.type !== 'image') {
+    el.hidden = true;
+    return;
+  }
+
+  const cached = photoInfoCache.get(item.id);
+  if (cached !== undefined) {
+    renderPhotoInfo(el, cached);
+    return;
+  }
+
+  try {
+    const res = await fetch(`${API_BASE}/photo_info.php?id=${encodeURIComponent(item.id)}`);
+    const info = res.ok ? await res.json() : null;
+    photoInfoCache.set(item.id, info);
+    // The tablet may have already moved on to a different slide by the time
+    // this resolves — only apply it if it's still the one being shown.
+    if (el.dataset.forId === item.id || !el.dataset.forId) {
+      renderPhotoInfo(el, info);
+    }
+  } catch (err) {
+    el.hidden = true;
+  }
+}
+
+function renderPhotoInfo(el, info) {
+  if (!info?.date) {
+    el.hidden = true;
+    return;
+  }
+  el.textContent = info.relative ? `${info.relative} am ${info.date}` : info.date;
+  el.hidden = false;
+}
+
+// Tap navigation: left half of the slideshow = previous, right half = next
+// (manual next always advances to a *new* random pick, not the pre-picked
+// upcomingIndex, so repeated taps don't ever feel stuck on one neighbour).
+function handleSlideshowTap(clientX) {
+  const layer = qs('layer-slideshow');
+  const rect = layer.getBoundingClientRect();
+  const isLeftHalf = (clientX - rect.left) < rect.width / 2;
+  if (isLeftHalf) {
+    goToPreviousSlide();
+  } else {
+    goToNextSlide();
+  }
+}
+
+function goToNextSlide() {
+  if (slideshowItems.length === 0) return;
+  pushHistory(slideshowIndex);
+  slideshowIndex = upcomingIndex;
+  showSlide(slideshowIndex);
+  startSlideshowTimer(); // manual nav resets the auto-advance countdown
+}
+
+function goToPreviousSlide() {
+  if (slideHistory.length === 0) return; // nothing before the current slide yet
+  slideshowIndex = slideHistory.pop();
+  showSlide(slideshowIndex);
+  startSlideshowTimer();
+}
+
+function pushHistory(index) {
+  slideHistory.push(index);
+  if (slideHistory.length > SLIDE_HISTORY_MAX) slideHistory.shift();
+}
+
+function pickNextIndex(currentIndex) {
+  const count = slideshowItems.length;
+  if (count <= 1) return 0;
+  if (SLIDESHOW_ORDER !== 'random') return (currentIndex + 1) % count;
+
+  let next;
+  do {
+    next = Math.floor(Math.random() * count);
+  } while (next === currentIndex);
+  return next;
+}
+
+function preloadNext(index) {
+  if (slideshowItems.length === 0) return;
+  const item = slideshowItems[index % slideshowItems.length];
+  if (item.type === 'image') {
+    const preload = new Image();
+    preload.src = item.url;
+  }
+  // Videos are small enough (per deployment) to fetch on demand when shown;
+  // preloading a second <video> element would double decoder/memory pressure
+  // on the tablet for little benefit at a 45s dwell time.
+}
+
+function startSlideshowTimer() {
+  clearInterval(slideshowTimer);
+  slideshowTimer = setInterval(() => {
+    pushHistory(slideshowIndex);
+    slideshowIndex = upcomingIndex;
+    showSlide(slideshowIndex);
+  }, slideIntervalMs);
+}
+
+function pauseSlideshow() {
+  clearInterval(slideshowTimer);
+  slideshowTimer = null;
+  qs('slide-video-a').pause();
+  qs('slide-video-b').pause();
+}
+
+function resumeSlideshow() {
+  startSlideshowTimer();
+  const playing = document.querySelector('.slide-video.showing');
+  if (playing) playing.play().catch(() => {});
+}
+
+// ------------------------------------------------------ camera motion --
+
+// Snapshot refresh, not a real video stream: the four UniFi cameras deliver
+// native 4K/16Mbit — decoding that continuously (MJPEG/HLS) on the tablet's
+// 1.8GB RAM risked stutter across the whole kiosk, not just the camera tile.
+// Re-fetching a resized still every couple of seconds is far cheaper and
+// good enough to notice "someone's there".
+
+// A camera counts as "active" for camera_motion_hold_seconds after its last
+// observed motion=true, not just while motion is literally true this poll —
+// UniFi's sensors often flip back to "off" within a second or two, and
+// without this the camera view would barely be visible before the slideshow
+// resumed. Re-evaluated once per poll (~POLL_BASE_MS), so the effective hold
+// is somewhere between cameraMotionHoldMs and +one poll interval — plenty
+// precise for this purpose.
+function activeCamerasFrom(data) {
+  const cameras = data && Array.isArray(data.cameras) ? data.cameras : [];
+  const now = Date.now();
+  const active = [];
+  for (const cam of cameras) {
+    if (cam.motion) {
+      cameraLastMotionAt.set(cam.id, now);
+      active.push(cam);
+    } else if (manuallyActiveCameras.has(cam.id)) {
+      // Forced on via the top-row toggle button — stays shown regardless of
+      // the motion-hold window until the user taps it off again.
+      active.push(cam);
+    } else {
+      const lastAt = cameraLastMotionAt.get(cam.id);
+      if (lastAt !== undefined && now - lastAt < cameraMotionHoldMs) {
+        active.push(cam);
+      }
+    }
+  }
+  return active;
+}
+
+// Re-derives + re-applies everything camera-motion-related from lastState —
+// shared by the normal poll path (applyState) and the toggle buttons, which
+// need an immediate effect on tap rather than waiting for the next poll.
+function reapplyCameraMotion() {
+  if (!lastState) return;
+  const mode = lastState.mode || 'dashboard';
+  const buttonsVisible = !!lastState.buttons_visible;
+  const activeCameras = activeCamerasFrom(lastState);
+  const cameraMotionActive = shouldShowCameraMotion(mode, buttonsVisible, activeCameras);
+  updateCameraMotion(activeCameras, cameraMotionActive);
+  updateCameraToggleButtonStates(activeCameras);
+  applyMode(mode, buttonsVisible, cameraMotionActive);
+}
+
+// One button per configured camera, top-left overlay row — lets the user
+// force a camera's snapshot view on/off independent of motion (see
+// manuallyActiveCameras above). Rebuilt only when the camera list itself
+// changes, same signature-diff pattern as renderButtons().
+function renderCameraToggleButtons(cameras) {
+  const signature = cameras.map((c) => c.id).join(',');
+  const container = qs('camera-toggle-row');
+  if (signature === renderedCameraToggleIds) return;
+
+  container.innerHTML = '';
+  for (const cam of cameras) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'camera-toggle-btn';
+    btn.id = 'camera-toggle-' + cam.id;
+    btn.textContent = cam.label;
+    btn.addEventListener('click', () => {
+      if (manuallyActiveCameras.has(cam.id)) {
+        manuallyActiveCameras.delete(cam.id);
+      } else {
+        manuallyActiveCameras.add(cam.id);
+      }
+      reapplyCameraMotion();
+    });
+    container.appendChild(btn);
+  }
+  renderedCameraToggleIds = signature;
+}
+
+// Highlights a toggle button whenever its camera is currently shown, for
+// whatever reason (motion, hold window, or the manual override) — the
+// button reflects "is this on screen right now", not just "did I tap it".
+function updateCameraToggleButtonStates(activeCameras) {
+  const activeIds = new Set(activeCameras.map((c) => c.id));
+  for (const btn of qs('camera-toggle-row').children) {
+    const id = btn.id.slice('camera-toggle-'.length);
+    btn.classList.toggle('state-on', activeIds.has(id));
+  }
+}
+
+// Replaces the slideshow background specifically — not helios/message/blank,
+// which don't show that background in the first place.
+function shouldShowCameraMotion(mode, buttonsVisible, activeCameras) {
+  return buttonsVisible && activeCameras.length > 0 && (mode === 'dashboard' || mode === 'slideshow');
+}
+
+function updateCameraMotion(activeCameras, active) {
+  const grid = qs('camera-grid');
+
+  if (!active || activeCameras.length === 0) {
+    if (renderedCameraIds !== null) {
+      stopAllCameraRefreshTimers();
+      grid.innerHTML = '';
+      delete grid.dataset.count;
+      renderedCameraIds = null;
+    }
+    return;
+  }
+
+  const shown = activeCameras.slice(0, CAMERA_GRID_MAX_CELLS);
+  const signature = shown.map((c) => c.id).sort().join(',');
+  if (signature === renderedCameraIds) return; // same set of active cameras — cells already refreshing themselves
+
+  stopAllCameraRefreshTimers();
+  grid.innerHTML = '';
+  grid.dataset.count = String(shown.length);
+
+  for (const cam of shown) {
+    const cell = document.createElement('div');
+    cell.className = 'camera-cell';
+
+    const img = document.createElement('img');
+    img.alt = cam.label;
+    img.onerror = () => {
+      // Camera temporarily unreachable — drop just this tile, not the
+      // whole view (the others may well still be fine).
+      cell.remove();
+      const timerId = cameraRefreshTimers.get(cam.id);
+      if (timerId) {
+        clearInterval(timerId);
+        cameraRefreshTimers.delete(cam.id);
+      }
+    };
+    cell.appendChild(img);
+
+    const label = document.createElement('span');
+    label.className = 'camera-cell-label';
+    label.textContent = cam.label;
+    cell.appendChild(label);
+
+    if (Array.isArray(cam.presets) && cam.presets.length > 0) {
+      cell.appendChild(buildCameraPtzRow(cam.id, cam.presets));
+    }
+
+    grid.appendChild(cell);
+
+    refreshCameraImage(cam.id, img);
+    cameraRefreshTimers.set(cam.id, setInterval(() => refreshCameraImage(cam.id, img), cameraSnapshotIntervalMs));
+  }
+
+  renderedCameraIds = signature;
+}
+
+// PTZ preset buttons for cameras that have them (camera_motion.cameras.*.ptz
+// in config.php) — a fixed slot number per button, never a freeform value,
+// same allowlist model as everything else the client can trigger.
+function buildCameraPtzRow(cameraId, presets) {
+  const row = document.createElement('div');
+  row.className = 'camera-ptz-row';
+  for (const preset of presets) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'camera-ptz-btn';
+    btn.textContent = preset.label;
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation(); // don't also trigger the slideshow-style tap-through on layer-camera-motion
+      gotoCameraPreset(cameraId, preset.slot, btn);
+    });
+    row.appendChild(btn);
+  }
+  return row;
+}
+
+async function gotoCameraPreset(cameraId, slot, btn) {
+  btn.classList.add('state-pending');
+  btn.classList.remove('state-error');
+  try {
+    const res = await fetch(`${API_BASE}/camera_ptz.php`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ camera_id: cameraId, slot }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) flashError(btn);
+  } catch (err) {
+    flashError(btn);
+  } finally {
+    btn.classList.remove('state-pending');
+  }
+}
+
+function refreshCameraImage(id, img) {
+  img.src = `${API_BASE}/camera_snapshot.php?id=${encodeURIComponent(id)}&_=${Date.now()}`;
+}
+
+function stopAllCameraRefreshTimers() {
+  for (const timerId of cameraRefreshTimers.values()) clearInterval(timerId);
+  cameraRefreshTimers.clear();
+}
+
+// ------------------------------------------------------------ calendar --
+
+// Own slow poll loop, deliberately not folded into pollState()/state.php:
+// a calendar range query is heavier than a plain entity-state read, and
+// appointments/trash dates don't change minute to minute (see calendar.php).
+async function fetchCalendar() {
+  try {
+    const headers = {};
+    if (calendarEtag) headers['If-None-Match'] = calendarEtag;
+    const res = await fetch(`${API_BASE}/calendar.php`, { headers, cache: 'no-store' });
+    if (res.status === 304) return;
+    if (!res.ok) throw new Error('http_' + res.status);
+    calendarEtag = res.headers.get('ETag');
+    applyCalendarData(await res.json());
+  } catch (err) {
+    // Keep showing the last known events; the next scheduled/visibility fetch retries.
+  } finally {
+    clearTimeout(calendarPollTimer);
+    calendarPollTimer = setTimeout(fetchCalendar, CALENDAR_POLL_MS);
+  }
+}
+
+function applyCalendarData(data) {
+  calendarRotationMs = ((data.display && data.display.rotation_seconds) || 5) * 1000;
+  calendarChipMaxChars = (data.display && data.display.max_chars) || CALENDAR_CHIP_MAX_CHARS_FALLBACK;
+
+  const events = Array.isArray(data.events) ? data.events : [];
+  const signature = events.map((e) => `${e.uid}:${e.start}`).join('|');
+  if (signature === calendarSignature) return; // same events as before — don't reset the rotation mid-cycle
+
+  calendarSignature = signature;
+  calendarEvents = events;
+  calendarRotationIndex = 0;
+  renderCalendarChip();
+  startCalendarRotation();
+}
+
+function renderCalendarChip() {
+  const chip = qs('chip-calendar');
+  if (calendarEvents.length === 0) {
+    chip.hidden = true;
+    return;
+  }
+  const ev = calendarEvents[calendarRotationIndex % calendarEvents.length];
+  chip.hidden = false;
+  chip.dataset.source = ev.source;
+  // Per-event accent (category color for Müllabfuhr, source color for
+  // everything else) — a border, not a background fill, so the chip's dark
+  // blurred backdrop keeps doing the legibility work over bright photos.
+  chip.style.setProperty('--calendar-accent', ev.color || 'transparent');
+  qs('chip-calendar-icon').textContent = ev.icon || '📅';
+  qs('chip-calendar-value').textContent = formatCalendarChipText(ev, calendarChipMaxChars);
+}
+
+function startCalendarRotation() {
+  clearInterval(calendarRotationTimer);
+  if (calendarEvents.length <= 1) return; // nothing to rotate through
+  calendarRotationTimer = setInterval(() => {
+    calendarRotationIndex = (calendarRotationIndex + 1) % calendarEvents.length;
+    renderCalendarChip();
+  }, calendarRotationMs);
+}
+
+// "Heute" / "Morgen" / short weekday — never a raw date, matches how the
+// rest of the UI (photo-info, notes) reads at a glance on the tablet.
+function formatCalendarDayLabel(startIso) {
+  const eventDate = new Date(startIso);
+  const now = new Date();
+  const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const diffDays = Math.round((startOfDay(eventDate) - startOfDay(now)) / 86400000);
+  if (diffDays === 0) return 'Heute';
+  if (diffDays === 1) return 'Morgen';
+  return eventDate.toLocaleDateString('de-DE', { weekday: 'short' });
+}
+
+function formatCalendarChipText(ev, maxChars) {
+  const day = formatCalendarDayLabel(ev.start);
+  const time = ev.all_day ? '' : ' ' + new Date(ev.start).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+  const location = ev.location ? `, ${ev.location}` : '';
+  let text = `${day}${time} · ${ev.summary}${location}`;
+  if (text.length > maxChars) text = text.slice(0, Math.max(0, maxChars - 1)).trimEnd() + '…';
+  return text;
+}
+
+function openCalendarOverview() {
+  renderCalendarOverview();
+  qs('calendar-dialog').hidden = false;
+}
+
+function closeCalendarOverview() {
+  qs('calendar-dialog').hidden = true;
+}
+
+function renderCalendarOverview() {
+  const list = qs('calendar-dialog-list');
+  list.innerHTML = '';
+
+  if (calendarEvents.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'calendar-empty';
+    empty.textContent = 'Keine Termine in den nächsten Tagen.';
+    list.appendChild(empty);
+    return;
+  }
+
+  let currentDay = null;
+  for (const ev of calendarEvents) {
+    const day = formatCalendarDayLabel(ev.start);
+    if (day !== currentDay) {
+      currentDay = day;
+      const heading = document.createElement('h3');
+      heading.className = 'calendar-day-heading';
+      heading.textContent = day;
+      list.appendChild(heading);
+    }
+
+    const row = document.createElement('div');
+    row.className = 'calendar-row';
+    row.dataset.source = ev.source;
+    row.style.setProperty('--calendar-accent', ev.color || 'transparent');
+
+    const time = document.createElement('span');
+    time.className = 'calendar-row-time';
+    time.textContent = ev.all_day ? 'ganztägig' : new Date(ev.start).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+    row.appendChild(time);
+
+    const icon = document.createElement('span');
+    icon.className = 'calendar-row-icon';
+    icon.textContent = ev.icon || '📅';
+    row.appendChild(icon);
+
+    const text = document.createElement('span');
+    text.className = 'calendar-row-text';
+    // location is server-side-omitted for sources with show_location=false
+    // (e.g. Müllabfuhr) — see CalendarDataMapper::normalizeEvents().
+    text.textContent = ev.location ? `${ev.summary} · ${ev.location}` : ev.summary;
+    row.appendChild(text);
+
+    list.appendChild(row);
+  }
+}
+
+// ------------------------------------------------------------- helios --
+
+function ensureHeliosLoaded() {
+  if (heliosModule) return Promise.resolve(heliosModule);
+  if (heliosLoading) return heliosLoading;
+
+  heliosLoading = (async () => {
+    const [mod, configRes] = await Promise.all([
+      import('./helios/host.js'),
+      fetch(`${API_BASE}/helios/config.php`),
+    ]);
+    const config = await configRes.json();
+    mod.init(qs('helios-host'), config);
+    heliosModule = mod;
+    return mod;
+  })();
+
+  return heliosLoading;
+}
+
+function resumeHelios() {
+  heliosModule?.resume();
+}
+
+function pauseHelios() {
+  heliosModule?.pause();
+}
+
+// --------------------------------------------------------------- init --
+
+document.addEventListener('DOMContentLoaded', () => {
+  loadBackgrounds();
+  startSlideshowTimer();
+  pollState();
+  fetchCalendar();
+  qs('layer-slideshow').addEventListener('click', (e) => handleSlideshowTap(e.clientX));
+  qs('menu-toggle').addEventListener('click', toggleMenu);
+  qs('btn-' + VISIBILITY_TOGGLE_BUTTON_ID).addEventListener('click', () => executeButton(VISIBILITY_TOGGLE_BUTTON_ID));
+  qs('chip-power').addEventListener('click', () => executeButton(MODE_TOGGLE_BUTTON_ID, qs('chip-power')));
+  qs('chip-calendar').addEventListener('click', openCalendarOverview);
+  qs('calendar-dialog-close').addEventListener('click', closeCalendarOverview);
+  qs('calendar-dialog').addEventListener('click', (e) => {
+    if (e.target.id === 'calendar-dialog') closeCalendarOverview();
+  });
+});

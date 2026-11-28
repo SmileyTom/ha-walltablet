@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Walltablet</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body data-mode="dashboard" data-helios-photo-blend="off">
+
+  <!-- Always visible regardless of mode/buttons_visible — deliberately not part of
+       any .layer, so it keeps working even while it's the only way to bring the
+       rest of the overlay back. See app.js updateVisibilityToggle(). -->
+  <button type="button" id="btn-_buttons_visible_toggle" class="btn-eye" aria-label="Anzeige ein-/ausblenden" aria-pressed="true">
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/>
+      <circle cx="12" cy="12" r="3"/>
+      <line class="eye-slash" x1="3" y1="3" x2="21" y2="21"/>
+    </svg>
+  </button>
+
+  <div id="layer-slideshow" class="layer" aria-hidden="true">
+    <img id="slide-img-a" class="slide slide-img" alt="">
+    <img id="slide-img-b" class="slide slide-img" alt="">
+    <video id="slide-video-a" class="slide slide-video" muted loop playsinline></video>
+    <video id="slide-video-b" class="slide slide-video" muted loop playsinline></video>
+    <div id="note-center" class="note-center" hidden></div>
+    <div id="note-bottom" class="note-bottom" hidden></div>
+    <div id="photo-info" class="photo-info" hidden></div>
+  </div>
+
+  <div id="layer-camera-motion" class="layer" aria-hidden="true">
+    <div id="camera-grid" class="camera-grid"></div>
+  </div>
+
+  <div id="layer-helios" class="layer" aria-hidden="true">
+    <div id="helios-host"></div>
+  </div>
+
+  <div id="layer-overlay" class="layer overlay" aria-hidden="true">
+    <div class="overlay-top">
+      <div class="overlay-top-row">
+        <div class="chip" id="chip-temp">
+          <span class="chip-icon" aria-hidden="true">&#127777;</span>
+          <span class="chip-value" id="chip-temp-value">&ndash;</span>
+          <span class="chip-sep" id="chip-wind-sep" hidden aria-hidden="true"></span>
+          <svg id="chip-wind-icon" class="chip-icon wind-arrow" viewBox="0 0 24 24" width="20" height="20" fill="currentColor" hidden aria-hidden="true"><path d="M12 3L19 19L12 15L5 19Z"/></svg>
+          <span class="chip-value" id="chip-wind-value"></span>
+        </div>
+        <div class="chip" id="chip-power">
+          <span class="chip-icon" aria-hidden="true">&#9889;</span>
+          <span class="chip-value" id="chip-power-grid-value">&ndash;</span>
+          <span class="chip-sep" aria-hidden="true"></span>
+          <span class="chip-icon chip-icon-solar" aria-hidden="true">&#9728;</span>
+          <span class="chip-value" id="chip-power-solar-value">&ndash;</span>
+          <span class="chip-sep" id="chip-water-sep" hidden aria-hidden="true"></span>
+          <span class="chip-icon" id="chip-water-icon" hidden aria-hidden="true">&#128167;</span>
+          <span class="chip-value" id="chip-water-value"></span>
+        </div>
+        <div class="chip" id="chip-calendar" hidden>
+          <span class="chip-icon" id="chip-calendar-icon" aria-hidden="true">&#128197;</span>
+          <span class="chip-value" id="chip-calendar-value"></span>
+        </div>
+        <div class="offline-badge" id="offline-badge" hidden>Offline</div>
+      </div>
+      <div class="note-top chip" id="note-top" hidden></div>
+    </div>
+    <div class="overlay-buttons-wrap">
+      <div class="overlay-buttons collapsed" id="overlay-buttons" role="group" aria-label="Schnellaktionen"></div>
+      <div class="overlay-bottom-row">
+        <div class="camera-toggle-row" id="camera-toggle-row"></div>
+        <button type="button" id="menu-toggle" class="btn btn-menu" aria-label="Menü öffnen" aria-expanded="false">&#9776;</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="layer-message" class="layer message" aria-hidden="true">
+    <div class="message-icon" id="message-icon" aria-hidden="true"></div>
+    <div class="message-title" id="message-title"></div>
+    <div class="message-text" id="message-text"></div>
+  </div>
+
+  <div id="layer-blank" class="layer blank" aria-hidden="true"></div>
+
+  <div id="calendar-dialog" class="confirm-dialog" hidden>
+    <div class="confirm-box calendar-box">
+      <div class="calendar-dialog-header">
+        <h2>Termine</h2>
+        <button type="button" id="calendar-dialog-close" class="btn-close" aria-label="Schließen">&times;</button>
+      </div>
+      <div id="calendar-dialog-list" class="calendar-list"></div>
+    </div>
+  </div>
+
+  <div id="confirm-dialog" class="confirm-dialog" hidden>
+    <div class="confirm-box">
+      <p id="confirm-text"></p>
+      <div class="confirm-actions">
+        <button type="button" id="confirm-yes" class="btn btn-danger">Ja, ausführen</button>
+        <button type="button" id="confirm-no" class="btn btn-secondary">Abbrechen</button>
+      </div>
+    </div>
+  </div>
+
+<script src="app.js" defer></script>
+</body>
+</html>

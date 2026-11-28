@@ -1,0 +1,289 @@
+<?php
+declare(strict_types=1);
+
+namespace Walltablet;
+
+/**
+ * Assembles the compact JSON payload state.php returns: sensors, button
+ * states, message state and revision — normalized so unknown/unavailable
+ * HA states never leak raw into the client, and falls back to the last
+ * known-good snapshot (marked `stale: true`) when Home Assistant is
+ * temporarily unreachable.
+ */
+final class StateBuilder
+{
+    private Config $config;
+    private ActionRegistry $actions;
+    private string $lastGoodPath;
+    private int $staleMaxAgeSeconds;
+
+    public function __construct(Config $config, ActionRegistry $actions, string $cacheDir)
+    {
+        $this->config = $config;
+        $this->actions = $actions;
+        if (!is_dir($cacheDir)) {
+            mkdir($cacheDir, 0775, true);
+        }
+        $this->lastGoodPath = $cacheDir . '/last_good_state.json';
+        $this->staleMaxAgeSeconds = (int) $config->get('stale_state_max_age', 300);
+    }
+
+    /** @return array<string,mixed> */
+    public function build(HomeAssistantClient $client): array
+    {
+        $sensors = $this->config->getArray('sensors');
+        $control = $this->config->getArray('control_entities');
+        $buttons = $this->actions->listButtons();
+        $cameraMotion = $this->config->getArray('camera_motion');
+        $cameras = is_array($cameraMotion['cameras'] ?? null) ? $cameraMotion['cameras'] : [];
+
+        $entityIds = [];
+        foreach ($sensors as $sensor) {
+            $entityIds[] = $sensor['entity'];
+        }
+        foreach ($control as $entityId) {
+            $entityIds[] = $entityId;
+        }
+        foreach ($buttons as $button) {
+            $entity = $this->actions->getButtonEntity($button['id']);
+            if ($entity !== null) {
+                $entityIds[] = $entity;
+            }
+        }
+        foreach ($cameras as $camera) {
+            foreach ($camera['trigger_entities'] ?? [] as $entityId) {
+                $entityIds[] = $entityId;
+            }
+        }
+
+        $states = $client->getStates($entityIds);
+        $anyFailure = in_array(null, $states, true);
+
+        $payload = [
+            'revision' => $this->readNumber($states[$control['revision'] ?? ''] ?? null, 0),
+            'mode' => $this->readState($states[$control['mode'] ?? ''] ?? null, 'dashboard'),
+            'entities' => [
+                'outside_temperature' => $this->buildSensor($states, $sensors['outside_temperature'] ?? null),
+                'power_grid'     => $this->buildSensor($states, $sensors['power_grid']      ?? null),
+                'power_solar'    => $this->buildSensor($states, $sensors['power_solar']     ?? null),
+                'wind_speed'     => $this->buildSensor($states, $sensors['wind_speed']      ?? null),
+                'wind_direction' => $this->buildSensor($states, $sensors['wind_direction']  ?? null),
+                'water_today'    => $this->buildSensor($states, $sensors['water_today']     ?? null),
+            ],
+            'buttons' => $this->buildButtons($states, $buttons),
+            'button_categories' => $this->config->getArray('button_categories'),
+            'message' => $this->buildMessage($states, $control),
+            'notes' => [
+                'top' => $this->readState($states[$control['note_top'] ?? ''] ?? null, ''),
+                'bottom' => $this->readState($states[$control['note_bottom'] ?? ''] ?? null, ''),
+                'center' => $this->readState($states[$control['note_center'] ?? ''] ?? null, ''),
+            ],
+            'buttons_visible' => $this->readBool($states[$control['buttons_visible'] ?? ''] ?? null, true),
+            'menu_auto_hide_seconds' => (int) $this->config->get('menu_auto_hide_seconds', 60),
+            'cameras' => $this->buildCameras($states, $cameras),
+            'camera_snapshot_interval_seconds' => (int) ($cameraMotion['snapshot_interval_seconds'] ?? 2),
+            'camera_motion_hold_seconds' => (int) ($cameraMotion['motion_hold_seconds'] ?? 10),
+            'server_time' => (new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->format(DATE_ATOM),
+            'stale' => false,
+        ];
+
+        if ($anyFailure) {
+            $payload = $this->mergeWithLastGood($payload, $states);
+        } else {
+            $this->writeLastGood($payload);
+        }
+
+        return $payload;
+    }
+
+    /**
+     * Everything except server_time — ETag must stay stable across polls
+     * where nothing actually changed, and server_time always changes.
+     *
+     * @param array<string,mixed> $payload
+     */
+    public function computeEtag(array $payload): string
+    {
+        unset($payload['server_time']);
+        return 'W/"' . md5((string) json_encode($payload)) . '"';
+    }
+
+    /** @param array<string, array{state:string,attributes:array<string,mixed>}|null> $states */
+    private function buildSensor(array $states, ?array $sensorConfig): array
+    {
+        if ($sensorConfig === null) {
+            return ['state' => null, 'unit' => null, 'available' => false];
+        }
+        $entry = $states[$sensorConfig['entity']] ?? null;
+        if ($entry === null || in_array($entry['state'], ['unknown', 'unavailable'], true)) {
+            return ['state' => null, 'unit' => $sensorConfig['unit'] ?? null, 'available' => false];
+        }
+        $state = $entry['state'];
+        $multiplier = $sensorConfig['multiplier'] ?? null;
+        if ($multiplier !== null && is_numeric($state)) {
+            $state = (string) ((float) $state * (float) $multiplier);
+        }
+        return [
+            'state' => $state,
+            'unit' => $sensorConfig['unit'] ?? ($entry['attributes']['unit_of_measurement'] ?? null),
+            'available' => true,
+        ];
+    }
+
+    /**
+     * @param array<string, array{state:string,attributes:array<string,mixed>}|null> $states
+     * @param array<int,array{id:string,label:string,confirm:bool,kind:string,category:string}> $buttons
+     * @return array<int,array<string,mixed>>
+     */
+    private function buildButtons(array $states, array $buttons): array
+    {
+        $out = [];
+        foreach ($buttons as $button) {
+            $entity = $this->actions->getButtonEntity($button['id']);
+            $entry = $entity !== null ? ($states[$entity] ?? null) : null;
+            $available = $entry !== null && !in_array($entry['state'], ['unknown', 'unavailable'], true);
+
+            $out[] = [
+                'id' => $button['id'],
+                'label' => $button['label'],
+                // Momentary actions (automation trigger) have no meaningful on/off state.
+                'state' => $available ? $entry['state'] : null,
+                'available' => $available || $entity === null ? $available : false,
+                'confirm' => $button['confirm'],
+                'kind' => $button['kind'],
+                'category' => $button['category'],
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * @param array<string, array{state:string,attributes:array<string,mixed>}|null> $states
+     * @param array<string,array<string,mixed>> $cameras
+     * @return array<int,array{id:string,label:string,motion:bool,presets:array<int,array{slot:int,label:string}>}>
+     */
+    private function buildCameras(array $states, array $cameras): array
+    {
+        $out = [];
+        foreach ($cameras as $id => $camera) {
+            $motion = false;
+            // Any one of a camera's trigger sensors being "on" counts —
+            // UniFi Protect doesn't reliably fire the generic motion sensor
+            // for every event (e.g. a car may only trigger "Fahrzeug
+            // erkannt"), so a single sensor is not enough. Missing/
+            // unavailable/unknown entries are simply not "on", not an error:
+            // falling back to the slideshow beats getting stuck showing a
+            // camera view because one of its sensors went offline.
+            foreach ($camera['trigger_entities'] ?? [] as $entityId) {
+                $entry = $states[$entityId] ?? null;
+                if ($entry !== null && $entry['state'] === 'on') {
+                    $motion = true;
+                    break;
+                }
+            }
+            $presets = [];
+            foreach ($camera['ptz']['presets'] ?? [] as $slot => $label) {
+                $presets[] = ['slot' => (int) $slot, 'label' => (string) $label];
+            }
+
+            $out[] = [
+                'id' => $id,
+                'label' => (string) ($camera['label'] ?? $id),
+                'motion' => $motion,
+                'presets' => $presets,
+            ];
+        }
+        return $out;
+    }
+
+    /** @param array<string, array{state:string,attributes:array<string,mixed>}|null> $states */
+    private function buildMessage(array $states, array $control): array
+    {
+        $mode = $this->readState($states[$control['mode'] ?? ''] ?? null, 'dashboard');
+        $text = $this->readState($states[$control['message_text'] ?? ''] ?? null, '');
+        $until = $this->readState($states[$control['message_until'] ?? ''] ?? null, null);
+
+        return [
+            'active' => $mode === 'message' && $text !== '',
+            'title' => $this->readState($states[$control['message_title'] ?? ''] ?? null, ''),
+            'text' => $text,
+            'color' => $this->readState($states[$control['message_color'] ?? ''] ?? null, ''),
+            'icon' => $this->readState($states[$control['message_icon'] ?? ''] ?? null, ''),
+            'until' => $until !== '' ? $until : null,
+        ];
+    }
+
+    private function readState(?array $entry, mixed $default): mixed
+    {
+        if ($entry === null || in_array($entry['state'], ['unknown', 'unavailable'], true)) {
+            return $default;
+        }
+        return $entry['state'];
+    }
+
+    private function readNumber(?array $entry, float|int $default): float|int
+    {
+        $value = $this->readState($entry, null);
+        return is_numeric($value) ? $value + 0 : $default;
+    }
+
+    private function readBool(?array $entry, bool $default): bool
+    {
+        $value = $this->readState($entry, null);
+        if ($value === null) {
+            return $default;
+        }
+        return $value === 'on' || $value === 'true' || $value === '1';
+    }
+
+    /**
+     * @param array<string,mixed> $freshPayload
+     * @param array<string, array{state:string,attributes:array<string,mixed>}|null> $states
+     * @return array<string,mixed>
+     */
+    private function mergeWithLastGood(array $freshPayload, array $states): array
+    {
+        $lastGood = $this->readLastGood();
+        if ($lastGood === null) {
+            // No fallback available yet — report what we honestly have, marked stale
+            // because at least one entity fetch failed this round.
+            $freshPayload['stale'] = true;
+            return $freshPayload;
+        }
+
+        // Home Assistant is treated as fully unreachable this round (state.php only
+        // calls it as one batch): serve the last good snapshot verbatim rather than
+        // a partial mix, but stamp current server_time and stale=true so the client
+        // can show its "offline" indicator without discarding known-good values.
+        $lastGood['server_time'] = $freshPayload['server_time'];
+        $lastGood['stale'] = true;
+        return $lastGood;
+    }
+
+    /** @return array<string,mixed>|null */
+    private function readLastGood(): ?array
+    {
+        if (!is_file($this->lastGoodPath)) {
+            return null;
+        }
+        $age = time() - (int) filemtime($this->lastGoodPath);
+        if ($age > $this->staleMaxAgeSeconds) {
+            return null;
+        }
+        $raw = file_get_contents($this->lastGoodPath);
+        if ($raw === false) {
+            return null;
+        }
+        $decoded = json_decode($raw, true);
+        return is_array($decoded) ? $decoded : null;
+    }
+
+    /** @param array<string,mixed> $payload */
+    private function writeLastGood(array $payload): void
+    {
+        $tmp = $this->lastGoodPath . '.tmp';
+        if (file_put_contents($tmp, (string) json_encode($payload)) !== false) {
+            rename($tmp, $this->lastGoodPath);
+        }
+    }
+}
