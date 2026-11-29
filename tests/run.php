@@ -698,6 +698,24 @@ echo "\n== StateBuilder: archive layer settings ==\n";
     check('a non-http url is rejected', $build(['archive' => ['url' => 'javascript:alert(1)']]) === null, $failures, $passed);
 }
 
+echo "\n== StateBuilder: camera group buttons ==\n";
+{
+    $actions = new ActionRegistry(makeTempConfig(), sys_get_temp_dir() . '/wt_test_locks_' . uniqid());
+    $builder = new StateBuilder(makeTempConfig(), $actions, sys_get_temp_dir() . '/wt_test_state_' . uniqid());
+    $cameras = array_fill_keys(['a', 'b', 'c', 'd', 'e', 'f', 'g'], ['label' => 'X']);
+    $groups = callPrivate($builder, 'buildCameraGroups', [[
+        'camera_groups' => [
+            'eins' => ['label' => 'Eins', 'cameras' => ['a', 'b', 'gibt_es_nicht', 'a']],
+            'leer' => ['label' => 'Leer', 'cameras' => ['gibt_es_nicht']],
+            'viele' => ['label' => 'Viele', 'cameras' => ['a', 'b', 'c', 'd', 'e', 'f', 'g']],
+        ],
+    ], $cameras]);
+    check('unknown and duplicate camera ids are dropped', ($groups[0]['cameras'] ?? null) === ['a', 'b'], $failures, $passed);
+    check('a group without known cameras is left out', count($groups) === 2, $failures, $passed);
+    check('a group shows at most 6 cameras', count($groups[1]['cameras'] ?? []) === 6, $failures, $passed);
+    check('no camera_groups = no group buttons', callPrivate($builder, 'buildCameraGroups', [[], $cameras]) === [], $failures, $passed);
+}
+
 echo "\n" . str_repeat('-', 50) . "\n";
 echo "$passed passed, " . count($failures) . " failed\n";
 if ($failures !== []) {

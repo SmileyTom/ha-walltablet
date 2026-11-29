@@ -81,6 +81,7 @@ final class StateBuilder
             'buttons_visible' => $this->readBool($states[$control['buttons_visible'] ?? ''] ?? null, true),
             'menu_auto_hide_seconds' => (int) $this->config->get('menu_auto_hide_seconds', 60),
             'cameras' => $this->buildCameras($states, $cameras),
+            'camera_groups' => $this->buildCameraGroups($cameraMotion, $cameras),
             'camera_snapshot_interval_seconds' => (int) ($cameraMotion['snapshot_interval_seconds'] ?? 2),
             'camera_motion_hold_seconds' => (int) ($cameraMotion['motion_hold_seconds'] ?? 10),
             'archive' => $this->buildArchive(),
@@ -192,6 +193,41 @@ final class StateBuilder
                 'label' => (string) ($camera['label'] ?? $id),
                 'motion' => $motion,
                 'presets' => $presets,
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * Group buttons for the camera row: each shows exactly its cameras.
+     * Unknown camera ids are dropped, and a group never lists more cameras
+     * than the tablet's grid shows at once (6).
+     *
+     * @param array<string,mixed> $cameraMotion
+     * @param array<string,array<string,mixed>> $cameras
+     * @return array<int,array{id:string,label:string,cameras:array<int,string>}>
+     */
+    private function buildCameraGroups(array $cameraMotion, array $cameras): array
+    {
+        $groups = is_array($cameraMotion['camera_groups'] ?? null) ? $cameraMotion['camera_groups'] : [];
+        $out = [];
+        foreach ($groups as $id => $group) {
+            if (!is_array($group)) {
+                continue;
+            }
+            $ids = [];
+            foreach ($group['cameras'] ?? [] as $cameraId) {
+                if (is_string($cameraId) && isset($cameras[$cameraId]) && !in_array($cameraId, $ids, true)) {
+                    $ids[] = $cameraId;
+                }
+            }
+            if ($ids === []) {
+                continue;
+            }
+            $out[] = [
+                'id' => (string) $id,
+                'label' => (string) ($group['label'] ?? $id),
+                'cameras' => array_slice($ids, 0, 6),
             ];
         }
         return $out;

@@ -152,6 +152,12 @@ return [
         // Standbilder der NVR-Kameras (nvr_channel, siehe unten) liefert der
         // cameras-archive-Dienst aus dem Live-Unterstream.
         'nvr_snapshot_url' => 'http://cameras-archive:3000/snapshot',
+        // Gruppen-Buttons vor den Kamera-Buttons: zeigen genau diese Kameras
+        // (höchstens 6, so viele passt das Raster). Daneben steht immer
+        // "Alle aus" (zurück zur Diashow).
+        'camera_groups' => [
+            // 'aussen' => ['label' => 'Außen', 'cameras' => ['eingang', 'parkplatz']],
+        ],
         'cameras' => [
             // NVR-Kamera ohne HA-Entität: nur über den Kamera-Button oben
             // einblendbar (keine trigger_entities = keine Bewegungsauslösung).
