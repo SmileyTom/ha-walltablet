@@ -153,10 +153,12 @@ return [
         // cameras-archive-Dienst aus dem Live-Unterstream.
         'nvr_snapshot_url' => 'http://cameras-archive:3000/snapshot',
         // Gruppen-Buttons vor den Kamera-Buttons: zeigen genau diese Kameras
-        // (höchstens 6, so viele passt das Raster). Daneben steht immer
-        // "Alle aus" (zurück zur Diashow).
+        // (höchstens 6, so viele passt das Raster). label darf ein reines
+        // Icon sein, title ist dann der Name für Tooltip/Screenreader.
+        // "✕" (alle aus, zurück zur Diashow) steht hinter den Kamera-Buttons,
+        // sobald mehr als eine Kamera gezeigt wird.
         'camera_groups' => [
-            // 'aussen' => ['label' => 'Außen', 'cameras' => ['eingang', 'parkplatz']],
+            // 'aussen' => ['label' => '🏡', 'title' => 'Außen', 'cameras' => ['eingang', 'parkplatz']],
         ],
         'cameras' => [
             // NVR-Kamera ohne HA-Entität: nur über den Kamera-Button oben
@@ -164,6 +166,9 @@ return [
             // 'parkplatz' => ['label' => 'Parkplatz', 'nvr_channel' => 0],
             'eingang' => [
                 'label'         => 'Eingang',
+                // Optional für Hochkant-Kameras: bei 3 oder 5 Kacheln bekommt
+                // sie zwei Felder übereinander (sonst eine normale Kachel).
+                // 'tall'       => true,
                 'camera_entity' => 'camera.eingang_high_resolution_channel',
                 // Jeder dieser Sensoren "an" zeigt die Kamera — bei UniFi
                 // Protect triggert z.B. ein Auto oft nur "Fahrzeug erkannt",

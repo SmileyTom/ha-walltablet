@@ -815,16 +815,14 @@ function renderCameraToggleButtons(cameras, groups) {
     btn.className = 'camera-toggle-btn camera-group-btn';
     btn.dataset.cameras = group.cameras.join(',');
     btn.textContent = group.label;
+    if (group.title) {
+      btn.title = group.title;
+      btn.setAttribute('aria-label', group.title);
+    }
     btn.addEventListener('click', () => selectOnlyCameras(group.cameras));
     container.appendChild(btn);
   }
-  const off = document.createElement('button');
-  off.type = 'button';
-  off.className = 'camera-toggle-btn camera-group-btn camera-off-btn';
-  off.textContent = '\u2715 Alle aus';
-  off.addEventListener('click', () => selectOnlyCameras([]));
-  container.appendChild(off);
-
+  if (container.lastElementChild) container.lastElementChild.classList.add('camera-group-last');
   for (const cam of cameras) {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -842,6 +840,17 @@ function renderCameraToggleButtons(cameras, groups) {
     });
     container.appendChild(btn);
   }
+  // "Alle aus" last (right before the archive button); only shown while more
+  // than one camera is on screen (updateCameraToggleButtonStates).
+  const off = document.createElement('button');
+  off.type = 'button';
+  off.className = 'camera-toggle-btn camera-group-btn camera-off-btn';
+  off.textContent = '\u2715';
+  off.title = 'Alle aus';
+  off.setAttribute('aria-label', 'Alle Kameras aus');
+  off.hidden = true;
+  off.addEventListener('click', () => selectOnlyCameras([]));
+  container.appendChild(off);
   renderedCameraToggleIds = signature;
 }
 
@@ -870,7 +879,10 @@ function selectOnlyCameras(ids) {
 function updateCameraToggleButtonStates(activeCameras) {
   const activeIds = new Set(activeCameras.map((c) => c.id));
   for (const btn of qs('camera-toggle-row').children) {
-    if (btn.classList.contains('camera-off-btn')) continue;
+    if (btn.classList.contains('camera-off-btn')) {
+      btn.hidden = activeIds.size < 2;
+      continue;
+    }
     if (btn.dataset.cameras !== undefined) {
       const ids = btn.dataset.cameras.split(',');
       btn.classList.toggle('state-on', ids.length === activeIds.size && ids.every((id) => activeIds.has(id)));
@@ -901,7 +913,11 @@ function updateCameraMotion(activeCameras, active) {
     return;
   }
 
-  const shown = activeCameras.slice(0, CAMERA_GRID_MAX_CELLS);
+  let shown = activeCameras.slice(0, CAMERA_GRID_MAX_CELLS);
+  // A portrait camera ('tall' in config.php) gets two tiles stacked in the
+  // first column — only with 3 or 5 tiles, where exactly one slot is free.
+  const tallCam = shown.length % 2 === 1 && shown.length > 1 ? shown.find((c) => c.tall) : null;
+  if (tallCam) shown = [tallCam, ...shown.filter((c) => c !== tallCam)];
   const signature = shown.map((c) => c.id).sort().join(',');
   if (signature === renderedCameraIds) return; // same set of active cameras — cells already refreshing themselves
 
@@ -911,7 +927,7 @@ function updateCameraMotion(activeCameras, active) {
 
   for (const cam of shown) {
     const cell = document.createElement('div');
-    cell.className = 'camera-cell';
+    cell.className = cam === tallCam ? 'camera-cell tall' : 'camera-cell';
 
     const img = document.createElement('img');
     img.alt = cam.label;
