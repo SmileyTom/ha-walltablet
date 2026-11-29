@@ -163,7 +163,12 @@ final class CameraGateway
 
         $width = imagesx($src);
         $height = imagesy($src);
-        $scale = min(1.0, $this->maxWidth / $width, $this->maxHeight / $height);
+        // Portrait cameras (e.g. one mounted upright) get the same box turned
+        // on its side, so they are not squeezed down to max_height.
+        [$boxW, $boxH] = $height > $width
+            ? [$this->maxHeight, $this->maxWidth]
+            : [$this->maxWidth, $this->maxHeight];
+        $scale = min(1.0, $boxW / $width, $boxH / $height);
         $targetW = max(1, (int) round($width * $scale));
         $targetH = max(1, (int) round($height * $scale));
 

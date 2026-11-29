@@ -162,7 +162,7 @@ final class StateBuilder
     /**
      * @param array<string, array{state:string,attributes:array<string,mixed>}|null> $states
      * @param array<string,array<string,mixed>> $cameras
-     * @return array<int,array{id:string,label:string,motion:bool,presets:array<int,array{slot:int,label:string}>}>
+     * @return array<int,array{id:string,label:string,motion:bool,tall:bool,presets:array<int,array{slot:int,label:string}>}>
      */
     private function buildCameras(array $states, array $cameras): array
     {
@@ -192,6 +192,8 @@ final class StateBuilder
                 'id' => $id,
                 'label' => (string) ($camera['label'] ?? $id),
                 'motion' => $motion,
+                // portrait camera: takes two tiles stacked where the grid has room
+                'tall' => (bool) ($camera['tall'] ?? false),
                 'presets' => $presets,
             ];
         }
@@ -205,7 +207,7 @@ final class StateBuilder
      *
      * @param array<string,mixed> $cameraMotion
      * @param array<string,array<string,mixed>> $cameras
-     * @return array<int,array{id:string,label:string,cameras:array<int,string>}>
+     * @return array<int,array{id:string,label:string,title:string,cameras:array<int,string>}>
      */
     private function buildCameraGroups(array $cameraMotion, array $cameras): array
     {
@@ -227,6 +229,8 @@ final class StateBuilder
             $out[] = [
                 'id' => (string) $id,
                 'label' => (string) ($group['label'] ?? $id),
+                // spoken/tooltip name for an icon-only label
+                'title' => (string) ($group['title'] ?? ''),
                 'cameras' => array_slice($ids, 0, 6),
             ];
         }
