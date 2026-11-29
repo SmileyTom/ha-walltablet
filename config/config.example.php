@@ -149,7 +149,19 @@ return [
         // nativen Kamera-Auflösung halten, siehe README "Bekannte Einschränkungen".
         'max_width' => 960,
         'max_height' => 540,
+        // Standbilder der NVR-Kameras (nvr_channel, siehe unten) liefert der
+        // cameras-archive-Dienst aus dem Live-Unterstream.
+        'nvr_snapshot_url' => 'http://cameras-archive:3000/snapshot',
+        // Gruppen-Buttons vor den Kamera-Buttons: zeigen genau diese Kameras
+        // (höchstens 6, so viele passt das Raster). Daneben steht immer
+        // "Alle aus" (zurück zur Diashow).
+        'camera_groups' => [
+            // 'aussen' => ['label' => 'Außen', 'cameras' => ['eingang', 'parkplatz']],
+        ],
         'cameras' => [
+            // NVR-Kamera ohne HA-Entität: nur über den Kamera-Button oben
+            // einblendbar (keine trigger_entities = keine Bewegungsauslösung).
+            // 'parkplatz' => ['label' => 'Parkplatz', 'nvr_channel' => 0],
             'eingang' => [
                 'label'         => 'Eingang',
                 'camera_entity' => 'camera.eingang_high_resolution_channel',
@@ -175,6 +187,19 @@ return [
                 // ],
             ],
         ],
+    ],
+
+    // Kamera-Archiv als eigene Ebene (Button "Archiv" unten neben den
+    // Kamera-Buttons). Lädt die Kamera-App im Tablet-Modus (?tablet: nur
+    // Archiv, eine Kamera gleichzeitig) erst beim Öffnen und entlädt sie beim
+    // Schließen wieder. Die Kamera-App muss das Einbetten erlauben
+    // (frame-ancestors in cameras/deployment/apache-cameras.conf).
+    // Leer lassen/entfernen = kein Archiv-Button.
+    'archive' => [
+        'url' => 'https://kameras.example.lan:8443/cameras/?tablet#archiv',
+        // Schließt sich nach so vielen Minuten von selbst (Berührungen im
+        // Archiv selbst sieht das Walltablet nicht).
+        'auto_close_minutes' => 15,
     ],
 
     // Kalender-Chip (Termine): liest ausschließlich, ändert nie etwas in

@@ -81,8 +81,10 @@ final class StateBuilder
             'buttons_visible' => $this->readBool($states[$control['buttons_visible'] ?? ''] ?? null, true),
             'menu_auto_hide_seconds' => (int) $this->config->get('menu_auto_hide_seconds', 60),
             'cameras' => $this->buildCameras($states, $cameras),
+            'camera_groups' => $this->buildCameraGroups($cameraMotion, $cameras),
             'camera_snapshot_interval_seconds' => (int) ($cameraMotion['snapshot_interval_seconds'] ?? 2),
             'camera_motion_hold_seconds' => (int) ($cameraMotion['motion_hold_seconds'] ?? 10),
+            'archive' => $this->buildArchive(),
             'server_time' => (new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->format(DATE_ATOM),
             'stale' => false,
         ];
@@ -194,6 +196,60 @@ final class StateBuilder
             ];
         }
         return $out;
+    }
+
+    /**
+     * Group buttons for the camera row: each shows exactly its cameras.
+     * Unknown camera ids are dropped, and a group never lists more cameras
+     * than the tablet's grid shows at once (6).
+     *
+     * @param array<string,mixed> $cameraMotion
+     * @param array<string,array<string,mixed>> $cameras
+     * @return array<int,array{id:string,label:string,cameras:array<int,string>}>
+     */
+    private function buildCameraGroups(array $cameraMotion, array $cameras): array
+    {
+        $groups = is_array($cameraMotion['camera_groups'] ?? null) ? $cameraMotion['camera_groups'] : [];
+        $out = [];
+        foreach ($groups as $id => $group) {
+            if (!is_array($group)) {
+                continue;
+            }
+            $ids = [];
+            foreach ($group['cameras'] ?? [] as $cameraId) {
+                if (is_string($cameraId) && isset($cameras[$cameraId]) && !in_array($cameraId, $ids, true)) {
+                    $ids[] = $cameraId;
+                }
+            }
+            if ($ids === []) {
+                continue;
+            }
+            $out[] = [
+                'id' => (string) $id,
+                'label' => (string) ($group['label'] ?? $id),
+                'cameras' => array_slice($ids, 0, 6),
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * Camera archive layer (an iframe of the cameras app). Only an absolute
+     * http(s) URL from config.php is passed on, never anything client-made.
+     *
+     * @return array{url:string,auto_close_seconds:int}|null
+     */
+    private function buildArchive(): ?array
+    {
+        $archive = $this->config->getArray('archive');
+        $url = (string) ($archive['url'] ?? '');
+        if ($url === '' || !preg_match('#^https?://#i', $url)) {
+            return null;
+        }
+        return [
+            'url' => $url,
+            'auto_close_seconds' => max(60, (int) ($archive['auto_close_minutes'] ?? 15) * 60),
+        ];
     }
 
     /** @param array<string, array{state:string,attributes:array<string,mixed>}|null> $states */
