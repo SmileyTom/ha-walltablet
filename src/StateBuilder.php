@@ -165,7 +165,7 @@ final class StateBuilder
     /**
      * @param array<string, array{state:string,attributes:array<string,mixed>}|null> $states
      * @param array<string,array<string,mixed>> $cameras
-     * @return array<int,array{id:string,label:string,motion:bool,tall:bool,presets:array<int,array{slot:int,label:string}>}>
+     * @return array<int,array{id:string,label:string,icon:string,motion:bool,tall:bool,presets:array<int,array{slot:int,label:string}>}>
      */
     private function buildCameras(array $states, array $cameras): array
     {
@@ -194,6 +194,8 @@ final class StateBuilder
             $out[] = [
                 'id' => $id,
                 'label' => (string) ($camera['label'] ?? $id),
+                // shown on the camera button instead of the label, if set
+                'icon' => (string) ($camera['icon'] ?? ''),
                 'motion' => $motion,
                 // portrait camera: takes two tiles stacked where the grid has room
                 'tall' => (bool) ($camera['tall'] ?? false),

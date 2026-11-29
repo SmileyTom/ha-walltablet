@@ -251,7 +251,9 @@ eine Kachel nur noch diese. `camera_motion.camera_groups` legt Gruppen-Buttons
 an (`label` z. B. nur ein Icon, `title` als Name), die genau ihre Kameras
 zeigen; „✕“ vor den Gruppen-Buttons schaltet alle aus und erscheint nur,
 solange mehr als eine Kamera zu sehen ist. `'tall' => true` gibt einer
-Hochkant-Kamera bei 3 oder 5 Kacheln zwei Felder übereinander.
+Hochkant-Kamera bei 3 oder 5 Kacheln zwei Felder übereinander. Mit `'icon'`
+zeigt der Kamera-Button nur dieses Icon (das `label` bleibt Tooltip und
+Kachel-Beschriftung).
 
 **Kamera-Archiv**: `archive.url` (z. B. `https://…:8443/cameras/?tablet#archiv`)
 blendet unten den Button „📼 Archiv“ ein. Er öffnet die Kamera-App als

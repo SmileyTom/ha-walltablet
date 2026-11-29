@@ -660,6 +660,8 @@ body[data-archive="on"] .btn-eye { display: none; }
 /* Group buttons (camera_motion.camera_groups, icon only) and "Alle aus" —
    set apart from the single-camera buttons between them. */
 .camera-group-btn { background: rgba(79, 179, 255, 0.22); min-width: 56px; font-size: 1.3rem; }
+/* Camera buttons with an icon ('icon' in config.php) show only the icon. */
+.camera-icon-btn { min-width: 56px; font-size: 1.3rem; padding-left: 12px; padding-right: 12px; }
 .camera-group-last { margin-right: 14px; }
 .camera-off-btn { margin-right: 14px; }
 .camera-toggle-btn[hidden] { display: none; }
