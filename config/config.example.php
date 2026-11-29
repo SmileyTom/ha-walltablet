@@ -167,9 +167,12 @@ return [
         'cameras' => [
             // NVR-Kamera ohne HA-Entität: nur über den Kamera-Button oben
             // einblendbar (keine trigger_entities = keine Bewegungsauslösung).
-            // 'parkplatz' => ['label' => 'Parkplatz', 'nvr_channel' => 0],
+            // 'parkplatz' => ['label' => 'Parkplatz', 'icon' => '🅿️', 'nvr_channel' => 0],
             'eingang' => [
                 'label'         => 'Eingang',
+                // Optional: Icon für den Kamera-Button (sonst steht dort das
+                // label; das label bleibt Tooltip und Kachel-Beschriftung).
+                'icon'          => '🚪',
                 // Optional für Hochkant-Kameras: bei 3 oder 5 Kacheln bekommt
                 // sie zwei Felder übereinander (sonst eine normale Kachel).
                 // 'tall'       => true,

@@ -821,7 +821,7 @@ function reapplyCameraMotion() {
 // manuallyActiveCameras above). Rebuilt only when the camera list itself
 // changes, same signature-diff pattern as renderButtons().
 function renderCameraToggleButtons(cameras, groups) {
-  const signature = JSON.stringify([cameras.map((c) => [c.id, c.label]), groups]);
+  const signature = JSON.stringify([cameras.map((c) => [c.id, c.label, c.icon]), groups]);
   const container = qs('camera-toggle-row');
   if (signature === renderedCameraToggleIds) return;
 
@@ -858,9 +858,12 @@ function renderCameraToggleButtons(cameras, groups) {
   for (const cam of cameras) {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'camera-toggle-btn';
+    btn.className = cam.icon ? 'camera-toggle-btn camera-icon-btn' : 'camera-toggle-btn';
     btn.id = 'camera-toggle-' + cam.id;
-    btn.textContent = cam.label;
+    // icon only (same icons as the cameras app); the name stays as tooltip/label
+    btn.textContent = cam.icon || cam.label;
+    btn.title = cam.label;
+    btn.setAttribute('aria-label', cam.label);
     btn.addEventListener('click', () => {
       if (manuallyActiveCameras.has(cam.id)) {
         manuallyActiveCameras.delete(cam.id);
