@@ -19,6 +19,7 @@ final class CameraGateway
     private array $cameras;
     private int $maxWidth;
     private int $maxHeight;
+    private string $nvrSnapshotUrl;
 
     public function __construct(Config $config)
     {
@@ -26,6 +27,7 @@ final class CameraGateway
         $this->cameras = is_array($cameraMotion['cameras'] ?? null) ? $cameraMotion['cameras'] : [];
         $this->maxWidth = (int) ($cameraMotion['max_width'] ?? 960);
         $this->maxHeight = (int) ($cameraMotion['max_height'] ?? 540);
+        $this->nvrSnapshotUrl = (string) ($cameraMotion['nvr_snapshot_url'] ?? 'http://cameras-archive:3000/snapshot');
     }
 
     public function isKnownCamera(string $id): bool
@@ -35,7 +37,19 @@ final class CameraGateway
 
     public function getCameraEntity(string $id): ?string
     {
-        return isset($this->cameras[$id]) ? (string) $this->cameras[$id]['camera_entity'] : null;
+        $entity = $this->cameras[$id]['camera_entity'] ?? null;
+        return is_string($entity) && $entity !== '' ? $entity : null;
+    }
+
+    /**
+     * NVR channel for cameras that are not in Home Assistant: their still
+     * image comes from the cameras-archive service (live substream), see
+     * camera_motion.nvr_snapshot_url.
+     */
+    public function getNvrChannel(string $id): ?int
+    {
+        $channel = $this->cameras[$id]['nvr_channel'] ?? null;
+        return is_int($channel) && $channel >= 0 ? $channel : null;
     }
 
     /**
@@ -86,6 +100,13 @@ final class CameraGateway
      */
     public function fetchResizedSnapshot(string $id, HomeAssistantClient $client): ?string
     {
+        $channel = $this->getNvrChannel($id);
+        if ($channel !== null) {
+            // Already 800x448 from the NVR substream: smaller than max_width/
+            // max_height, so no GD round trip needed.
+            return $this->fetchNvrSnapshot($channel);
+        }
+
         $entity = $this->getCameraEntity($id);
         if ($entity === null) {
             return null;
@@ -97,6 +118,23 @@ final class CameraGateway
         }
 
         return $this->resize($raw) ?? $raw;
+    }
+
+    private function fetchNvrSnapshot(int $channel): ?string
+    {
+        $ch = curl_init();
+        curl_setopt_array($ch, [
+            CURLOPT_URL => $this->nvrSnapshotUrl . '?channel=' . $channel,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_CONNECTTIMEOUT_MS => 2000,
+            // the first image of a session waits for the NVR's next keyframe
+            CURLOPT_TIMEOUT_MS => 9000,
+        ]);
+        $body = curl_exec($ch);
+        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        return ($httpCode === 200 && is_string($body) && str_starts_with($body, "\xFF\xD8")) ? $body : null;
     }
 
     /**

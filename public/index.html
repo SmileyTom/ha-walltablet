@@ -69,9 +69,18 @@
       <div class="overlay-buttons collapsed" id="overlay-buttons" role="group" aria-label="Schnellaktionen"></div>
       <div class="overlay-bottom-row">
         <div class="camera-toggle-row" id="camera-toggle-row"></div>
+        <button type="button" id="archive-open" class="camera-toggle-btn archive-open-btn" hidden>&#128252; Archiv</button>
         <button type="button" id="menu-toggle" class="btn btn-menu" aria-label="Menü öffnen" aria-expanded="false">&#9776;</button>
       </div>
     </div>
+  </div>
+
+  <div id="layer-archive" class="layer" aria-hidden="true">
+    <div class="archive-bar">
+      <span class="archive-title">Kamera-Archiv</span>
+      <button type="button" id="archive-close" class="btn-close archive-close" aria-label="Archiv schließen">&times;</button>
+    </div>
+    <div id="archive-frame-wrap" class="archive-frame-wrap"></div>
   </div>
 
   <div id="layer-message" class="layer message" aria-hidden="true">

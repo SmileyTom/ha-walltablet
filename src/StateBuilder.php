@@ -83,6 +83,7 @@ final class StateBuilder
             'cameras' => $this->buildCameras($states, $cameras),
             'camera_snapshot_interval_seconds' => (int) ($cameraMotion['snapshot_interval_seconds'] ?? 2),
             'camera_motion_hold_seconds' => (int) ($cameraMotion['motion_hold_seconds'] ?? 10),
+            'archive' => $this->buildArchive(),
             'server_time' => (new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->format(DATE_ATOM),
             'stale' => false,
         ];
@@ -194,6 +195,25 @@ final class StateBuilder
             ];
         }
         return $out;
+    }
+
+    /**
+     * Camera archive layer (an iframe of the cameras app). Only an absolute
+     * http(s) URL from config.php is passed on, never anything client-made.
+     *
+     * @return array{url:string,auto_close_seconds:int}|null
+     */
+    private function buildArchive(): ?array
+    {
+        $archive = $this->config->getArray('archive');
+        $url = (string) ($archive['url'] ?? '');
+        if ($url === '' || !preg_match('#^https?://#i', $url)) {
+            return null;
+        }
+        return [
+            'url' => $url,
+            'auto_close_seconds' => max(60, (int) ($archive['auto_close_minutes'] ?? 15) * 60),
+        ];
     }
 
     /** @param array<string, array{state:string,attributes:array<string,mixed>}|null> $states */

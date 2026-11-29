@@ -664,6 +664,40 @@ echo "\n== CalendarDataMapper: window resolution ==\n";
     check('window_days=0 spans exactly today (1 day)', $startZero->diff($endZero)->days === 1, $failures, $passed);
 }
 
+echo "\n== CameraGateway: NVR cameras (nvr_channel instead of camera_entity) ==\n";
+{
+    $config = makeTempConfig([
+        'camera_motion' => [
+            'cameras' => [
+                'parkplatz' => ['label' => 'Parkplatz', 'nvr_channel' => 0],
+                'eingang' => ['label' => 'Eingang', 'camera_entity' => 'camera.eingang_high_resolution_channel'],
+                'kaputt' => ['label' => 'Kaputt', 'nvr_channel' => '0; rm -rf /'],
+            ],
+        ],
+    ]);
+    $gateway = new CameraGateway($config);
+    check('NVR camera is a known camera', $gateway->isKnownCamera('parkplatz'), $failures, $passed);
+    check('NVR camera resolves to its channel', $gateway->getNvrChannel('parkplatz') === 0, $failures, $passed);
+    check('NVR camera has no HA entity', $gateway->getCameraEntity('parkplatz') === null, $failures, $passed);
+    check('HA camera has no NVR channel', $gateway->getNvrChannel('eingang') === null, $failures, $passed);
+    check('a non-integer nvr_channel is ignored', $gateway->getNvrChannel('kaputt') === null, $failures, $passed);
+}
+
+echo "\n== StateBuilder: archive layer settings ==\n";
+{
+    $actions = new ActionRegistry(makeTempConfig(), sys_get_temp_dir() . '/wt_test_locks_' . uniqid());
+    $build = fn (array $over) => callPrivate(
+        new StateBuilder(makeTempConfig($over), $actions, sys_get_temp_dir() . '/wt_test_state_' . uniqid()),
+        'buildArchive',
+        []
+    );
+    $archive = $build(['archive' => ['url' => 'https://kameras.lan:8443/cameras/?tablet#archiv', 'auto_close_minutes' => 5]]);
+    check('archive url is passed on', ($archive['url'] ?? '') === 'https://kameras.lan:8443/cameras/?tablet#archiv', $failures, $passed);
+    check('auto close is given in seconds', ($archive['auto_close_seconds'] ?? 0) === 300, $failures, $passed);
+    check('no archive url = no archive', $build(['archive' => ['url' => '']]) === null, $failures, $passed);
+    check('a non-http url is rejected', $build(['archive' => ['url' => 'javascript:alert(1)']]) === null, $failures, $passed);
+}
+
 echo "\n" . str_repeat('-', 50) . "\n";
 echo "$passed passed, " . count($failures) . " failed\n";
 if ($failures !== []) {

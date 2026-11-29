@@ -19,6 +19,7 @@ Browser** App.
 - [Fully-Kiosk-Einrichtung](#fully-kiosk-einrichtung)
 - [Einen 5./6. Button hinzufügen](#einen-56-button-hinzufügen)
 - [Kalender-Chip (Termine)](#kalender-chip-termine)
+- [NVR-Kameras und Kamera-Archiv](#nvr-kameras-und-kamera-archiv)
 - [Tests](#tests)
 - [Update / Rollback](#update--rollback)
 - [Helios-Standalone-Integration](#helios-standalone-integration)
@@ -235,6 +236,25 @@ Kopieren verloren):
 Kein Rebuild nötig — `config.php` wird bei jedem Request neu gelesen (kein
 OPcache-Problem, da `require` pro Request in einem frischen Prozess läuft).
 Ein einfacher Browser-Reload des Tablets genügt.
+
+## NVR-Kameras und Kamera-Archiv
+
+**NVR-Kameras** (ohne HA-Entität) stehen in `camera_motion.cameras` mit
+`'nvr_channel' => N` statt `camera_entity`. Ihr Standbild holt
+`camera_snapshot.php` beim `cameras-archive`-Dienst
+(`camera_motion.nvr_snapshot_url`), der dafür den kleinen Live-Unterstream
+(800×448) dekodiert, solange Bilder abgerufen werden. Das erste Bild braucht
+bis zu ~2 s, danach kommt etwa eines pro Sekunde. Ohne `trigger_entities`
+erscheinen sie nur über ihren Kamera-Button, nicht bei Bewegung. Das Raster
+zeigt bis zu 6 Kameras gleichzeitig.
+
+**Kamera-Archiv**: `archive.url` (z. B. `https://…:8443/cameras/?tablet#archiv`)
+blendet unten den Button „📼 Archiv“ ein. Er öffnet die Kamera-App als
+eigene Ebene in einem iframe, der erst beim Öffnen geladen und beim Schließen
+wieder entfernt wird. Diashow und Kamera-Standbilder pausieren solange. Nach
+`archive.auto_close_minutes` (Standard 15) schließt sie sich von selbst, eine
+Nachricht oder der Schwarz-Modus schließt sie sofort. Die Kamera-App muss das
+Einbetten erlauben (`frame-ancestors` mit der Tablet-Adresse).
 
 ## Kalender-Chip (Termine)
 
