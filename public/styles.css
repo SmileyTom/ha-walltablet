@@ -136,6 +136,10 @@ body { position: fixed; inset: 0; }
 }
 
 .note-center[hidden] { display: none; }
+/* With an archive link (input_text.walltablet_note_center_link) the note is a
+   button into the archive. */
+.note-center.has-link { pointer-events: auto; cursor: pointer; }
+.note-center.has-link::after { content: '  \1F4FC'; }
 
 /* ---------- Camera motion view ---------- */
 

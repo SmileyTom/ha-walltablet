@@ -716,6 +716,19 @@ echo "\n== StateBuilder: camera group buttons ==\n";
     check('no camera_groups = no group buttons', callPrivate($builder, 'buildCameraGroups', [[], $cameras]) === [], $failures, $passed);
 }
 
+echo "\n== StateBuilder: archive link of the center note ==\n";
+{
+    $actions = new ActionRegistry(makeTempConfig(), sys_get_temp_dir() . '/wt_test_locks_' . uniqid());
+    $builder = new StateBuilder(makeTempConfig(), $actions, sys_get_temp_dir() . '/wt_test_state_' . uniqid());
+    $link = fn (string $v) => callPrivate($builder, 'archiveLinkFragment', [$v]);
+    $good = 'date=2026-11-29&t=1795944380&cams=unifi:einfahrt,unifi:hof,nvr:0,unifi:wiese,nvr:2';
+    check('a normal archive link is passed on', $link($good) === $good, $failures, $passed);
+    check('empty stays empty', $link('') === '', $failures, $passed);
+    check('a link without date is dropped', $link('t=1795944380&cams=nvr:0') === '', $failures, $passed);
+    check('markup/script characters are dropped', $link('date=2026-11-29&t=1"><script>') === '', $failures, $passed);
+    check('a hash or path cannot be smuggled in', $link('date=2026-11-29#x/../') === '', $failures, $passed);
+}
+
 echo "\n" . str_repeat('-', 50) . "\n";
 echo "$passed passed, " . count($failures) . " failed\n";
 if ($failures !== []) {

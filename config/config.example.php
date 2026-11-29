@@ -109,6 +109,10 @@ return [
         'note_top'         => 'input_text.walltablet_note_top',
         'note_bottom'      => 'input_text.walltablet_note_bottom',
         'note_center'      => 'input_text.walltablet_note_center',
+        // Optional: Link-Teil fürs Kamera-Archiv zur mittleren Notiz
+        // (date=…&t=…&cams=…). Gesetzt und Notiz sichtbar → die Notiz ist
+        // antippbar und öffnet das Archiv genau dort (archive.url nötig).
+        'note_center_link' => 'input_text.walltablet_note_center_link',
         // 'background_mode' bewusst noch nicht verdrahtet — siehe README
         // "Bekannte Einschränkungen". Referenzieren, bevor der Helper
         // existiert, würde jeden state.php-Request faelschlich als stale
