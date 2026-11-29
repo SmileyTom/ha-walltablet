@@ -249,7 +249,7 @@ erscheinen sie nur über ihren Kamera-Button, nicht bei Bewegung. Das Raster
 zeigt bis zu 6 Kameras gleichzeitig. Bei mehreren Kameras zeigt ein Tipp auf
 eine Kachel nur noch diese. `camera_motion.camera_groups` legt Gruppen-Buttons
 an (`label` z. B. nur ein Icon, `title` als Name), die genau ihre Kameras
-zeigen; „✕“ hinter den Kamera-Buttons schaltet alle aus und erscheint nur,
+zeigen; „✕“ vor den Gruppen-Buttons schaltet alle aus und erscheint nur,
 solange mehr als eine Kamera zu sehen ist. `'tall' => true` gibt einer
 Hochkant-Kamera bei 3 oder 5 Kacheln zwei Felder übereinander.
 

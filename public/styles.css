@@ -290,7 +290,9 @@ body[data-camera-motion="on"] .overlay-top-row { display: none; }
   pointer-events: auto;
   background: var(--chip-bg);
   backdrop-filter: blur(6px);
-  border: none;
+  /* transparent border: the highlighted state's border must not change the
+     button's size, or the whole row shifts a few pixels on every change */
+  border: 1px solid transparent;
   border-radius: 14px;
   padding: 10px 16px;
   min-height: 48px;
@@ -655,7 +657,7 @@ body[data-archive="on"] .btn-eye { display: none; }
    set apart from the single-camera buttons between them. */
 .camera-group-btn { background: rgba(79, 179, 255, 0.22); min-width: 56px; font-size: 1.3rem; }
 .camera-group-last { margin-right: 14px; }
-.camera-off-btn { margin-left: 14px; }
+.camera-off-btn { margin-right: 14px; }
 .camera-toggle-btn[hidden] { display: none; }
 
 /* Portrait camera ('tall' in config.php, app.js updateCameraMotion): two

@@ -155,7 +155,7 @@ return [
         // Gruppen-Buttons vor den Kamera-Buttons: zeigen genau diese Kameras
         // (höchstens 6, so viele passt das Raster). label darf ein reines
         // Icon sein, title ist dann der Name für Tooltip/Screenreader.
-        // "✕" (alle aus, zurück zur Diashow) steht hinter den Kamera-Buttons,
+        // "✕" (alle aus, zurück zur Diashow) steht vor den Gruppen-Buttons,
         // sobald mehr als eine Kamera gezeigt wird.
         'camera_groups' => [
             // 'aussen' => ['label' => '🏡', 'title' => 'Außen', 'cameras' => ['eingang', 'parkplatz']],

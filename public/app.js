@@ -807,7 +807,19 @@ function renderCameraToggleButtons(cameras, groups) {
   if (signature === renderedCameraToggleIds) return;
 
   container.innerHTML = '';
-  // Group buttons (camera_motion.camera_groups) and "Alle aus" first: they
+  // "Alle aus" first, so showing/hiding it never shifts the buttons it
+  // would otherwise sit between; only shown while more than one camera is on
+  // screen (updateCameraToggleButtonStates).
+  const off = document.createElement('button');
+  off.type = 'button';
+  off.className = 'camera-toggle-btn camera-group-btn camera-off-btn';
+  off.textContent = '\u2715';
+  off.title = 'Alle aus';
+  off.setAttribute('aria-label', 'Alle Kameras aus');
+  off.hidden = true;
+  off.addEventListener('click', () => selectOnlyCameras([]));
+  container.appendChild(off);
+  // Group buttons (camera_motion.camera_groups): they
   // replace the whole selection in one tap.
   for (const group of groups) {
     const btn = document.createElement('button');
@@ -822,7 +834,8 @@ function renderCameraToggleButtons(cameras, groups) {
     btn.addEventListener('click', () => selectOnlyCameras(group.cameras));
     container.appendChild(btn);
   }
-  if (container.lastElementChild) container.lastElementChild.classList.add('camera-group-last');
+  const groupButtons = container.querySelectorAll('.camera-group-btn:not(.camera-off-btn)');
+  if (groupButtons.length) groupButtons[groupButtons.length - 1].classList.add('camera-group-last');
   for (const cam of cameras) {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -840,17 +853,6 @@ function renderCameraToggleButtons(cameras, groups) {
     });
     container.appendChild(btn);
   }
-  // "Alle aus" last (right before the archive button); only shown while more
-  // than one camera is on screen (updateCameraToggleButtonStates).
-  const off = document.createElement('button');
-  off.type = 'button';
-  off.className = 'camera-toggle-btn camera-group-btn camera-off-btn';
-  off.textContent = '\u2715';
-  off.title = 'Alle aus';
-  off.setAttribute('aria-label', 'Alle Kameras aus');
-  off.hidden = true;
-  off.addEventListener('click', () => selectOnlyCameras([]));
-  container.appendChild(off);
   renderedCameraToggleIds = signature;
 }
 
