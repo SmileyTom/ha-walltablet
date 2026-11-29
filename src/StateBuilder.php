@@ -77,6 +77,9 @@ final class StateBuilder
                 'top' => $this->readState($states[$control['note_top'] ?? ''] ?? null, ''),
                 'bottom' => $this->readState($states[$control['note_bottom'] ?? ''] ?? null, ''),
                 'center' => $this->readState($states[$control['note_center'] ?? ''] ?? null, ''),
+                'center_link' => $this->archiveLinkFragment(
+                    (string) $this->readState($states[$control['note_center_link'] ?? ''] ?? null, '')
+                ),
             ],
             'buttons_visible' => $this->readBool($states[$control['buttons_visible'] ?? ''] ?? null, true),
             'menu_auto_hide_seconds' => (int) $this->config->get('menu_auto_hide_seconds', 60),
@@ -235,6 +238,21 @@ final class StateBuilder
             ];
         }
         return $out;
+    }
+
+    /**
+     * The archive link part of the center note (e.g.
+     * "date=2026-11-29&t=1795944380&cams=unifi:einfahrt,nvr:0"). Only the
+     * characters such a link uses get through, and it must name a date;
+     * anything else is dropped rather than passed on to the page.
+     */
+    private function archiveLinkFragment(string $value): string
+    {
+        $value = trim($value);
+        return preg_match('/^[A-Za-z0-9=&:,._-]{1,250}$/', $value) === 1
+            && preg_match('/(^|&)date=\d{4}-\d{2}-\d{2}(&|$)/', $value) === 1
+            ? $value
+            : '';
     }
 
     /**

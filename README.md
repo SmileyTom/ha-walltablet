@@ -261,6 +261,12 @@ wieder entfernt wird. Diashow und Kamera-Standbilder pausieren solange. Nach
 Nachricht oder der Schwarz-Modus schließt sie sofort. Die Kamera-App muss das
 Einbetten erlauben (`frame-ancestors` mit der Tablet-Adresse).
 
+**Notiz mit Archiv-Link**: Steht in `control_entities.note_center_link`
+(`input_text.walltablet_note_center_link`) ein Link-Teil wie
+`date=2026-11-29&t=1795944380&cams=unifi:einfahrt,nvr:0`, bekommt die
+mittlere Notiz ein 📼 und öffnet beim Antippen das Archiv genau dort.
+`state.php` lässt nur Zeichen durch, die in so einem Link vorkommen.
+
 ## Kalender-Chip (Termine)
 
 Oben rechts, nach den Kamera-Chips, zeigt ein weiterer Chip Termine von

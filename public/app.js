@@ -67,6 +67,7 @@ const dismissedCameras = new Set();
 let renderedCameraToggleIds = null; // signature of the currently-built toggle-button row, for diffing
 let archiveOpen = false; // camera archive layer (iframe) shown — see openArchive()
 let archiveCloseTimer = null;
+let noteCenterLink = ''; // archive link part for the center note (see updateNotes)
 let slideshowPaused = false; // tracks the unified pause reason (message/blank/camera motion) below
 
 let calendarEtag = null;
@@ -196,6 +197,17 @@ function updateNotes(notes, overlayVisible) {
   setNoteText('note-top', overlayVisible ? notes.top : '');
   setNoteText('note-bottom', overlayVisible ? notes.bottom : '');
   setNoteText('note-center', overlayVisible ? notes.center : '');
+  // With an archive link the center note becomes a button into the archive.
+  const linked = !!(notes.center && notes.center_link && lastState && lastState.archive && lastState.archive.url);
+  noteCenterLink = linked ? notes.center_link : '';
+  qs('note-center').classList.toggle('has-link', linked);
+}
+
+function openNoteCenterLink(event) {
+  if (!noteCenterLink) return;
+  event.stopPropagation(); // not a slideshow tap
+  const base = lastState.archive.url.split('#')[0];
+  openArchive(`${base}#archiv&${noteCenterLink}`);
 }
 
 function setNoteText(id, text) {
@@ -534,11 +546,18 @@ function applyMode(mode, buttonsVisible, cameraMotionActive) {
 // while it is actually used. Touches inside the cross-origin iframe are
 // invisible here, so it simply closes itself archive.auto_close_seconds
 // after opening.
-function openArchive() {
+function openArchive(url) {
   const archive = lastState && lastState.archive;
-  if (!archive || !archive.url || archiveOpen) return;
+  if (!archive || !archive.url) return;
+  const target = typeof url === 'string' ? url : archive.url;
+  if (archiveOpen) {
+    // already open: a new link only changes the hash, which the archive follows
+    const open = qs('archive-frame-wrap').querySelector('iframe');
+    if (open && typeof url === 'string') open.src = target;
+    return;
+  }
   const frame = document.createElement('iframe');
-  frame.src = archive.url;
+  frame.src = target;
   frame.title = 'Kamera-Archiv';
   frame.allow = 'autoplay; fullscreen';
   qs('archive-frame-wrap').appendChild(frame);
@@ -1195,7 +1214,8 @@ document.addEventListener('DOMContentLoaded', () => {
   fetchCalendar();
   qs('layer-slideshow').addEventListener('click', (e) => handleSlideshowTap(e.clientX));
   qs('menu-toggle').addEventListener('click', toggleMenu);
-  qs('archive-open').addEventListener('click', openArchive);
+  qs('archive-open').addEventListener('click', () => openArchive());
+  qs('note-center').addEventListener('click', openNoteCenterLink);
   qs('archive-close').addEventListener('click', () => closeArchive());
   qs('btn-' + VISIBILITY_TOGGLE_BUTTON_ID).addEventListener('click', () => executeButton(VISIBILITY_TOGGLE_BUTTON_ID));
   qs('chip-power').addEventListener('click', () => executeButton(MODE_TOGGLE_BUTTON_ID, qs('chip-power')));
