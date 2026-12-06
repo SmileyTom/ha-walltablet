@@ -915,6 +915,7 @@ function updateCameraToggleButtonStates(activeCameras) {
     const id = btn.id.slice('camera-toggle-'.length);
     btn.classList.toggle('state-on', activeIds.has(id));
   }
+  placeCameraOverlays(); // the ✕ button changes the bar's width
 }
 
 // Replaces the slideshow background specifically — not helios/message/blank,
@@ -946,6 +947,7 @@ function updateCameraMotion(activeCameras, active) {
   if (signature === renderedCameraIds) return; // same set of active cameras — cells already refreshing themselves
 
   stopAllCameraRefreshTimers();
+  clearTimeout(cameraPtzCloseTimer);
   grid.innerHTML = '';
   grid.dataset.count = String(shown.length);
 
@@ -968,8 +970,9 @@ function updateCameraMotion(activeCameras, active) {
     cell.appendChild(img);
 
     // With several cameras on screen, tapping one shows only that camera.
-    cell.addEventListener('click', (e) => {
-      if (e.target.closest('.camera-ptz-row')) return;
+    cell.addEventListener('click', () => {
+      // a tap next to an open position list only closes it
+      if (closeCameraPtz()) return;
       if (qs('camera-grid').children.length > 1) selectOnlyCameras([cam.id]);
     });
 
@@ -979,7 +982,8 @@ function updateCameraMotion(activeCameras, active) {
     cell.appendChild(label);
 
     if (Array.isArray(cam.presets) && cam.presets.length > 0) {
-      cell.appendChild(buildCameraPtzRow(cam.id, cam.presets));
+      cell.classList.add('has-ptz');
+      cell.appendChild(buildCameraPtz(cam, cell));
     }
 
     grid.appendChild(cell);
@@ -989,44 +993,121 @@ function updateCameraMotion(activeCameras, active) {
   }
 
   renderedCameraIds = signature;
+  placeCameraOverlays();
 }
 
-// PTZ preset buttons for cameras that have them (camera_motion.cameras.*.ptz
-// in config.php) — a fixed slot number per button, never a freeform value,
-// same allowlist model as everything else the client can trigger.
-function buildCameraPtzRow(cameraId, presets) {
-  const row = document.createElement('div');
-  row.className = 'camera-ptz-row';
-  for (const preset of presets) {
+// PTZ positions of cameras that have them (camera_motion.cameras.*.ptz in
+// config.php) — a fixed slot number per button, never a freeform value, same
+// allowlist model as everything else the client can trigger. Operated like
+// in the cameras app: a single large tile shows them as one swipeable row,
+// in a grid of several tiles they sit behind one small crosshair button.
+const PTZ_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="6.5"/>'
+  + '<circle cx="12" cy="12" r="1.6" class="dot"/><path d="M12 2v3.5M12 18.5V22M2 12h3.5M18.5 12H22"/></svg>';
+const CAMERA_PTZ_AUTO_CLOSE_MS = 10000;
+const CAMERA_PTZ_TIMEOUT_MS = 10000;
+const lastCameraPreset = new Map(); // camera id -> slot last chosen on this tablet
+let cameraPtzCloseTimer = null;
+
+function buildCameraPtz(cam, cell) {
+  const box = document.createElement('div');
+  box.className = 'camera-ptz';
+
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'camera-ptz-toggle';
+  toggle.innerHTML = PTZ_ICON;
+  toggle.setAttribute('aria-label', 'Kameraposition ' + cam.label + ' wählen');
+  toggle.setAttribute('aria-expanded', 'false');
+  toggle.addEventListener('click', () => {
+    const open = !('ptzOpen' in cell.dataset);
+    closeCameraPtz();
+    if (open) {
+      cell.dataset.ptzOpen = '';
+      toggle.setAttribute('aria-expanded', 'true');
+      armCameraPtzAutoClose();
+    }
+  });
+
+  const list = document.createElement('div');
+  list.className = 'camera-ptz-list';
+  for (const preset of cam.presets) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'camera-ptz-btn';
     btn.textContent = preset.label;
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation(); // don't also trigger the slideshow-style tap-through on layer-camera-motion
-      gotoCameraPreset(cameraId, preset.slot, btn);
+    btn.setAttribute('aria-pressed', String(lastCameraPreset.get(cam.id) === preset.slot));
+    btn.addEventListener('click', () => {
+      armCameraPtzAutoClose();
+      gotoCameraPreset(cam.id, preset.slot, btn, list);
     });
-    row.appendChild(btn);
+    list.appendChild(btn);
   }
-  return row;
+  list.addEventListener('scroll', armCameraPtzAutoClose, { passive: true });
+
+  // a tap on the controls must not also show this camera alone or close the list
+  box.addEventListener('click', (e) => e.stopPropagation());
+  box.append(toggle, list);
+  return box;
 }
 
-async function gotoCameraPreset(cameraId, slot, btn) {
+// Closes the open position list of a grid tile; true if there was one.
+function closeCameraPtz() {
+  clearTimeout(cameraPtzCloseTimer);
+  let closed = false;
+  for (const cell of qs('camera-grid').querySelectorAll('[data-ptz-open]')) {
+    delete cell.dataset.ptzOpen;
+    const toggle = cell.querySelector('.camera-ptz-toggle');
+    if (toggle) toggle.setAttribute('aria-expanded', 'false');
+    closed = true;
+  }
+  return closed;
+}
+
+function armCameraPtzAutoClose() {
+  clearTimeout(cameraPtzCloseTimer);
+  cameraPtzCloseTimer = setTimeout(closeCameraPtz, CAMERA_PTZ_AUTO_CLOSE_MS);
+}
+
+// The camera button bar lies on top of the lower edge of the grid: tiles it
+// covers move their label and position buttons up above it (--bar-lift).
+function placeCameraOverlays() {
+  const bar = qs('camera-toggle-row').parentElement.getBoundingClientRect();
+  for (const cell of qs('camera-grid').children) {
+    const box = cell.getBoundingClientRect();
+    const covered = bar.width > 0 && bar.left < box.right && bar.right > box.left && bar.top < box.bottom;
+    const lift = covered ? Math.max(0, box.bottom - bar.top) : 0;
+    cell.style.setProperty('--bar-lift', Math.round(lift) + 'px');
+  }
+}
+
+async function gotoCameraPreset(cameraId, slot, btn, list) {
+  if (btn.classList.contains('state-pending')) return;
   btn.classList.add('state-pending');
   btn.classList.remove('state-error');
+  const abort = new AbortController();
+  const timeout = setTimeout(() => abort.abort(), CAMERA_PTZ_TIMEOUT_MS);
+  let ok = false;
   try {
     const res = await fetch(`${API_BASE}/camera_ptz.php`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ camera_id: cameraId, slot }),
+      signal: abort.signal,
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) flashError(btn);
+    ok = res.ok && !!data.ok;
   } catch (err) {
-    flashError(btn);
+    // shown as an error below
   } finally {
+    clearTimeout(timeout);
     btn.classList.remove('state-pending');
   }
+  if (!ok) {
+    flashError(btn);
+    return;
+  }
+  lastCameraPreset.set(cameraId, slot);
+  for (const other of list.children) other.setAttribute('aria-pressed', String(other === btn));
 }
 
 function refreshCameraImage(id, img) {
@@ -1217,6 +1298,16 @@ document.addEventListener('DOMContentLoaded', () => {
   fetchCalendar();
   qs('layer-slideshow').addEventListener('click', (e) => handleSlideshowTap(e.clientX));
   qs('menu-toggle').addEventListener('click', toggleMenu);
+  // a tap anywhere else closes an open list of camera positions
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.camera-ptz')) closeCameraPtz();
+  });
+  window.addEventListener('resize', placeCameraOverlays);
+  if ('ResizeObserver' in window) {
+    const observer = new ResizeObserver(placeCameraOverlays);
+    observer.observe(qs('camera-grid'));
+    observer.observe(qs('camera-toggle-row').parentElement);
+  }
   qs('archive-open').addEventListener('click', () => openArchive());
   qs('note-center').addEventListener('click', openNoteCenterLink);
   qs('archive-close').addEventListener('click', () => closeArchive());

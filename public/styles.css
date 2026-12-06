@@ -190,37 +190,97 @@ body { position: fixed; inset: 0; }
   color: var(--text);
 }
 
-/* PTZ preset buttons (camera_motion.cameras.*.ptz) — bottom-left, stacked
-   just above .camera-cell-label: the top of the tile is already taken by
-   the overlay-top chip row (+ the camera-toggle buttons and note-top,
-   whose combined height varies), and the bottom-right corner belongs to
-   the menu-toggle button, hence the generous `right` inset. #layer-camera-
-   motion is click-through by default (see applyMode's setLayerVisible
-   call), so this needs its own pointer-events opt-in like #chip-power. */
-.camera-ptz-row {
+/* PTZ positions (camera_motion.cameras.*.ptz, app.js buildCameraPtz) —
+   operated like in the cameras app. One tile alone: a single row along the
+   bottom, swiped sideways, never wrapping. Several tiles: one small
+   crosshair button per tile that opens the positions on top of the picture.
+   The camera button bar (.overlay-bottom-row) lies over the lower edge of
+   the grid; app.js placeCameraOverlays sets --bar-lift on every tile it
+   covers, so label and positions sit above it instead of underneath.
+   #layer-camera-motion is click-through by default (see applyMode's
+   setLayerVisible call), so the buttons need their own pointer-events
+   opt-in like #chip-power. */
+.camera-grid:not([data-count="1"]) .camera-cell-label { bottom: calc(10px + var(--bar-lift, 0px)); }
+.camera-grid:not([data-count="1"]) .camera-cell.has-ptz .camera-cell-label { left: 64px; bottom: calc(16px + var(--bar-lift, 0px)); }
+.camera-cell[data-ptz-open] .camera-cell-label { display: none; }
+
+.camera-ptz {
   position: absolute;
-  left: 10px;
-  right: 100px;
-  bottom: 54px;
+  inset: auto 0 0 0;
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  pointer-events: auto;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 10px 10px calc(10px + var(--bar-lift, 0px));
+  pointer-events: none;
 }
 
-.camera-ptz-btn {
+.camera-ptz button {
+  pointer-events: auto;
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.18);
   background: var(--chip-bg);
   backdrop-filter: blur(6px);
-  border: none;
-  border-radius: 10px;
-  padding: 6px 12px;
-  font-size: 0.85rem;
   color: var(--text);
-  cursor: pointer;
 }
-.camera-ptz-btn:active { transform: scale(0.96); }
-.camera-ptz-btn.state-pending { opacity: 0.6; }
-.camera-ptz-btn.state-error { border: 1px solid var(--danger); }
+.camera-ptz button:active { transform: scale(0.96); }
+
+.camera-ptz-toggle {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 50%;
+}
+.camera-ptz-toggle svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; }
+.camera-ptz-toggle svg .dot { fill: currentColor; stroke: none; }
+.camera-ptz-toggle[aria-expanded="true"] { background: #f5c866; border-color: #f5c866; color: #1b1727; }
+
+.camera-ptz-list {
+  display: none;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  max-height: 100%;
+  overflow: auto;
+  pointer-events: auto;
+  scrollbar-width: none;
+}
+.camera-ptz-list::-webkit-scrollbar { display: none; }
+
+.camera-cell[data-ptz-open] .camera-ptz {
+  top: 0;
+  background: linear-gradient(to top, rgba(8, 9, 14, 0.78), rgba(8, 9, 14, 0.3) 70%, transparent);
+}
+.camera-cell[data-ptz-open] .camera-ptz-list { display: flex; }
+
+.camera-ptz-btn {
+  flex: none;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 999px;
+  font-size: 1rem;
+  white-space: nowrap;
+}
+.camera-ptz-btn[aria-pressed="true"] { background: rgba(245, 200, 102, 0.92); border-color: #f5c866; color: #1b1727; }
+.camera-ptz-btn.state-pending { opacity: 0.75; animation: camera-ptz-pulse 0.9s ease-in-out infinite; }
+.camera-ptz-btn.state-error { background: rgba(190, 52, 48, 0.85); border-color: #ff8f88; color: #fff; }
+@keyframes camera-ptz-pulse { 50% { opacity: 0.4; } }
+
+/* One tile alone: no crosshair, the positions are always there as one row.
+   The label moves up above that row. */
+.camera-grid[data-count="1"] .camera-ptz {
+  padding: 28px 12px calc(12px + var(--bar-lift, 0px));
+  background: linear-gradient(to top, rgba(8, 9, 14, 0.6), transparent);
+}
+.camera-grid[data-count="1"] .camera-ptz-toggle { display: none; }
+.camera-grid[data-count="1"] .camera-ptz-list { display: flex; flex-wrap: nowrap; overflow-x: auto; }
+.camera-grid[data-count="1"] .camera-cell.has-ptz .camera-cell-label { bottom: calc(12px + var(--bar-lift, 0px) + 44px + 10px); left: 12px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .camera-ptz-btn.state-pending { animation: none; }
+}
 
 /* ---------- Helios ---------- */
 
