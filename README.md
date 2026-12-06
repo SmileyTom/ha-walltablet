@@ -255,6 +255,13 @@ Hochkant-Kamera bei 3 oder 5 Kacheln zwei Felder übereinander. Mit `'icon'`
 zeigt der Kamera-Button nur dieses Icon (das `label` bleibt Tooltip und
 Kachel-Beschriftung).
 
+**PTZ-Positionen** (`camera_motion.cameras.*.ptz`) bedient man wie in der
+Kamera-App: Ist die Kamera allein zu sehen, stehen ihre Positionen als eine
+Zeile über der Kamera-Leiste und lassen sich seitlich wischen. Bei mehreren
+Kacheln hat die Kamera einen runden Fadenkreuz-Button, der die Positionen über
+dem Bild aufklappt; ein Tipp daneben oder 10 s ohne Eingabe schließen sie
+wieder. Die zuletzt auf diesem Tablet gewählte Position ist gelb markiert.
+
 **Kamera-Archiv**: `archive.url` (z. B. `https://…:8443/cameras/?tablet#archiv`)
 blendet unten den Button „📼 Archiv“ ein. Er öffnet die Kamera-App als
 eigene Ebene in einem iframe, der erst beim Öffnen geladen und beim Schließen
