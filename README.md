@@ -125,6 +125,37 @@ curl -s http://localhost:8080/access.php -o /dev/null -w '%{http_code}\n'    # w
 curl -s http://localhost:8080/walltablet/src/Config.php -o /dev/null -w '%{http_code}\n'  # 403/404 erwartet
 ```
 
+### Rand bei Fotos, die das Tablet nicht ausfüllen
+
+Ein Foto wird immer vollständig gezeigt. Was es vom Bildschirm frei lässt,
+füllt die Diashow wahlweise
+
+- **unscharf** – mit dem Foto selbst, formatfüllend, stark weichgezeichnet und
+  leicht abgedunkelt,
+- **durchschnittsfarbe** – mit der Durchschnittsfarbe des Fotos,
+- **schwarz** – wie bisher.
+
+Umgeschaltet wird in Home Assistant über einen `input_select` mit genau diesen
+drei Optionen, eingetragen als `control_entities.image_background` (z. B.
+`input_select.walltablet_bildrand`). Die Änderung gilt ab dem nächsten Foto.
+Ohne Helper – oder wenn er nicht erreichbar ist – gilt
+`slideshow.image_background` aus `config.php` (`blur`, `average`, `black`;
+Standard ist `blur`).
+
+Der Rand wird **auf dem Server** eingerechnet, nicht im Browser: `media.php`
+liefert mit `&bg=blur` bzw. `&bg=average` ein fertiges Bild in
+`max_width`×`max_height` (das Foto in der Mitte, der Rest gefüllt). Das Tablet
+zeigt weiterhin nur ein einzelnes Bild, die Überblendung kostet es nicht mehr
+als vorher. Dafür ist der Rand auf diese Auflösung festgelegt: `max_width` und
+`max_height` sollten der Auflösung des Tablets entsprechen, auf einem
+Bildschirm mit anderem Seitenverhältnis bleibt ein schmaler schwarzer Rest.
+Videos behalten den schwarzen Rand.
+
+Jede Variante liegt als eigene Datei im Cache und entsteht, wenn ein Foto zum
+ersten Mal in diesem Modus gezeigt wird (einmalig ca. 0,1–0,3 s auf dem
+Server). Fotos, die den Bildschirm ohnehin ausfüllen, bekommen keine zweite
+Datei.
+
 ### 4. Diashow-Cache leeren (nur falls nötig)
 
 `cache/backgrounds/` wird automatisch befüllt. Zum Erzwingen eines

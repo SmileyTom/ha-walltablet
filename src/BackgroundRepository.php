@@ -23,6 +23,28 @@ final class BackgroundRepository
     private array $videoExt;
     private string $indexPath;
 
+    /** How the area a photo leaves free on the tablet is filled. */
+    public const FILL_BLACK = 'black';
+    public const FILL_BLUR = 'blur';
+    public const FILL_AVERAGE = 'average';
+    public const FILL_MODES = [self::FILL_BLACK, self::FILL_BLUR, self::FILL_AVERAGE];
+
+    /**
+     * Maps what the HA helper (or config.php) says to a fill mode. Accepts
+     * the German option names of input_select.walltablet_image_background
+     * as well as the internal ones; anything else gives $fallback.
+     */
+    public static function normalizeFillMode(?string $value, string $fallback = self::FILL_BLACK): string
+    {
+        $map = [
+            'black' => self::FILL_BLACK, 'schwarz' => self::FILL_BLACK,
+            'blur' => self::FILL_BLUR, 'unscharf' => self::FILL_BLUR,
+            'average' => self::FILL_AVERAGE, 'durchschnittsfarbe' => self::FILL_AVERAGE,
+        ];
+        $key = strtolower(trim((string) $value));
+        return $map[$key] ?? ($map[strtolower($fallback)] ?? self::FILL_BLACK);
+    }
+
     public function __construct(Config $config)
     {
         $slideshow = $config->getArray('slideshow');
@@ -175,30 +197,56 @@ final class BackgroundRepository
      * Returns the path to serve for an already-resolved item: a resized +
      * cached JPEG for images, or the original file for videos (and for
      * images when GD is unavailable).
+     *
+     * With a fill mode other than black, a photo that does not have the
+     * tablet's shape comes back as a full max_width x max_height picture:
+     * the photo in the middle, the rest filled in on the server. The tablet
+     * still shows one plain image, so the fill costs it nothing.
      */
-    public function servePath(array $item): string
+    public function servePath(array $item, string $fillMode = self::FILL_BLACK): string
     {
         if ($item['type'] === 'video' || !extension_loaded('gd')) {
             return $item['path'];
         }
-        return $this->getOrCreateResizedVariant($item['path']);
+        $fillMode = self::normalizeFillMode($fillMode);
+        if ($fillMode !== self::FILL_BLACK) {
+            $filled = $this->getOrCreateResizedVariant($item['path'], $fillMode);
+            if ($filled !== null) {
+                return $filled;
+            }
+        }
+        return $this->getOrCreateResizedVariant($item['path'], self::FILL_BLACK) ?? $item['path'];
     }
 
-    private function getOrCreateResizedVariant(string $sourcePath): string
+    /** Null: no such variant (nothing to fill, or the picture could not be read). */
+    private function getOrCreateResizedVariant(string $sourcePath, string $fillMode): ?string
     {
         $mtime = (int) filemtime($sourcePath);
         // '|orient1' busts every previously-cached variant the first time this
         // deploys — those were resized without EXIF-orientation correction
         // and would otherwise keep being served as-is from cache forever.
-        $cacheKey = sha1($sourcePath . '|' . $mtime . '|' . $this->maxWidth . 'x' . $this->maxHeight . '|orient1');
-        $cachePath = $this->cacheDir . '/' . $cacheKey . '.jpg';
+        // The black variant keeps its old key, so it is not rebuilt.
+        $key = $sourcePath . '|' . $mtime . '|' . $this->maxWidth . 'x' . $this->maxHeight . '|orient1';
+        if ($fillMode !== self::FILL_BLACK) {
+            $key .= '|fill-' . $fillMode . '1';
+        }
+        $cachePath = $this->cacheDir . '/' . sha1($key) . '.jpg';
+        // A photo that already has the tablet's shape has nothing to fill;
+        // an empty marker file remembers that without decoding it again.
+        $nonePath = $cachePath . '.none';
 
         if (is_file($cachePath)) {
             return $cachePath;
         }
+        if (is_file($nonePath)) {
+            return null;
+        }
 
-        $resized = $this->resizeImage($sourcePath, $cachePath);
-        return $resized ? $cachePath : $sourcePath;
+        $result = $this->resizeImage($sourcePath, $cachePath, $fillMode);
+        if ($result === null && $fillMode !== self::FILL_BLACK) {
+            @touch($nonePath);
+        }
+        return $result === true ? $cachePath : null;
     }
 
     /**
@@ -253,7 +301,11 @@ final class BackgroundRepository
         return $src;
     }
 
-    private function resizeImage(string $sourcePath, string $destPath): bool
+    /**
+     * True: written. False: the picture could not be read or written.
+     * Null (fill modes only): the photo covers the whole target already.
+     */
+    private function resizeImage(string $sourcePath, string $destPath, string $fillMode = self::FILL_BLACK): ?bool
     {
         $info = @getimagesize($sourcePath);
         if ($info === false) {
@@ -266,46 +318,131 @@ final class BackgroundRepository
         // 128MB memory_limit. This only raises the ceiling for this one-time,
         // cache-building resize (never the hot request path), not the whole app.
         $previousLimit = ini_set('memory_limit', '512M');
+        try {
+            $src = match ($type) {
+                IMAGETYPE_JPEG => @imagecreatefromjpeg($sourcePath),
+                IMAGETYPE_PNG => @imagecreatefrompng($sourcePath),
+                IMAGETYPE_WEBP => function_exists('imagecreatefromwebp') ? @imagecreatefromwebp($sourcePath) : false,
+                default => false,
+            };
+            if ($src === false || $src === null) {
+                return false;
+            }
 
-        $src = match ($type) {
-            IMAGETYPE_JPEG => @imagecreatefromjpeg($sourcePath),
-            IMAGETYPE_PNG => @imagecreatefrompng($sourcePath),
-            IMAGETYPE_WEBP => function_exists('imagecreatefromwebp') ? @imagecreatefromwebp($sourcePath) : false,
-            default => false,
-        };
-        if ($src === false || $src === null) {
-            return false;
+            if ($type === IMAGETYPE_JPEG) {
+                $src = $this->applyExifOrientation($src, $sourcePath);
+            }
+            // Re-read from the (possibly rotated) image, not the pre-rotation
+            // getimagesize() values — a 90°/270° correction swaps width/height.
+            $width = imagesx($src);
+            $height = imagesy($src);
+
+            if ($fillMode === self::FILL_BLACK) {
+                $scale = min(1.0, $this->maxWidth / $width, $this->maxHeight / $height);
+                $targetW = max(1, (int) round($width * $scale));
+                $targetH = max(1, (int) round($height * $scale));
+                $dst = imagecreatetruecolor($targetW, $targetH);
+                imagecopyresampled($dst, $src, 0, 0, 0, 0, $targetW, $targetH, $width, $height);
+            } else {
+                // The photo as large as it fits, like object-fit: contain shows
+                // it on the tablet (so a small photo is enlarged here, too).
+                $scale = min($this->maxWidth / $width, $this->maxHeight / $height);
+                $targetW = min($this->maxWidth, max(1, (int) round($width * $scale)));
+                $targetH = min($this->maxHeight, max(1, (int) round($height * $scale)));
+                // up to 2px of border is not worth a second file
+                if ($this->maxWidth - $targetW <= 2 && $this->maxHeight - $targetH <= 2) {
+                    return null;
+                }
+                $dst = $fillMode === self::FILL_BLUR
+                    ? $this->blurredFill($src, $width, $height)
+                    : $this->averageFill($src, $width, $height);
+                imagecopyresampled(
+                    $dst,
+                    $src,
+                    intdiv($this->maxWidth - $targetW, 2),
+                    intdiv($this->maxHeight - $targetH, 2),
+                    0,
+                    0,
+                    $targetW,
+                    $targetH,
+                    $width,
+                    $height
+                );
+            }
+
+            $tmp = $destPath . '.tmp';
+            $ok = imagejpeg($dst, $tmp, 82);
+            if ($ok) {
+                rename($tmp, $destPath);
+            }
+            return $ok;
+        } finally {
+            if ($previousLimit !== false) {
+                ini_set('memory_limit', $previousLimit);
+            }
         }
+    }
 
-        if ($type === IMAGETYPE_JPEG) {
-            $src = $this->applyExifOrientation($src, $sourcePath);
+    /**
+     * The whole target filled with the photo itself, cropped to cover it,
+     * strongly blurred and a little darker so the photo stands out. Blurred
+     * at 1/16 size and enlarged in two steps: far cheaper than blurring
+     * the full picture, and enlarging smooths it further.
+     */
+    private function blurredFill(\GdImage $src, int $width, int $height): \GdImage
+    {
+        $smallW = max(8, intdiv($this->maxWidth, 16));
+        $smallH = max(8, intdiv($this->maxHeight, 16));
+        $cover = max($smallW / $width, $smallH / $height);
+        $cropW = min($width, max(1, (int) round($smallW / $cover)));
+        $cropH = min($height, max(1, (int) round($smallH / $cover)));
+
+        $small = imagecreatetruecolor($smallW, $smallH);
+        imagecopyresampled(
+            $small,
+            $src,
+            0,
+            0,
+            intdiv($width - $cropW, 2),
+            intdiv($height - $cropH, 2),
+            $smallW,
+            $smallH,
+            $cropW,
+            $cropH
+        );
+        for ($i = 0; $i < 4; $i++) {
+            imagefilter($small, IMG_FILTER_GAUSSIAN_BLUR);
         }
-        // Re-read from the (possibly rotated) image, not the pre-rotation
-        // getimagesize() values — a 90°/270° correction swaps width/height.
-        $width = imagesx($src);
-        $height = imagesy($src);
+        imagefilter($small, IMG_FILTER_BRIGHTNESS, -30);
 
-        $scale = min(1.0, $this->maxWidth / $width, $this->maxHeight / $height);
-        $targetW = max(1, (int) round($width * $scale));
-        $targetH = max(1, (int) round($height * $scale));
+        $mid = imagecreatetruecolor($smallW * 4, $smallH * 4);
+        imagecopyresampled($mid, $small, 0, 0, 0, 0, $smallW * 4, $smallH * 4, $smallW, $smallH);
+        imagefilter($mid, IMG_FILTER_GAUSSIAN_BLUR);
+        imagefilter($mid, IMG_FILTER_GAUSSIAN_BLUR);
 
-        $dst = imagecreatetruecolor($targetW, $targetH);
-        imagecopyresampled($dst, $src, 0, 0, 0, 0, $targetW, $targetH, $width, $height);
+        $dst = imagecreatetruecolor($this->maxWidth, $this->maxHeight);
+        imagecopyresampled($dst, $mid, 0, 0, 0, 0, $this->maxWidth, $this->maxHeight, $smallW * 4, $smallH * 4);
+        return $dst;
+    }
 
-        $tmp = $destPath . '.tmp';
-        $ok = imagejpeg($dst, $tmp, 82);
-        imagedestroy($src);
-        imagedestroy($dst);
-
-        if ($ok) {
-            rename($tmp, $destPath);
+    /** The whole target in the photo's average colour. */
+    private function averageFill(\GdImage $src, int $width, int $height): \GdImage
+    {
+        // down to 1x1 in two steps: one single step skips most pixels
+        $small = imagecreatetruecolor(16, 16);
+        imagecopyresampled($small, $src, 0, 0, 0, 0, 16, 16, $width, $height);
+        $r = $g = $b = 0;
+        for ($y = 0; $y < 16; $y++) {
+            for ($x = 0; $x < 16; $x++) {
+                $rgb = imagecolorat($small, $x, $y);
+                $r += ($rgb >> 16) & 0xFF;
+                $g += ($rgb >> 8) & 0xFF;
+                $b += $rgb & 0xFF;
+            }
         }
-
-        if ($previousLimit !== false) {
-            ini_set('memory_limit', $previousLimit);
-        }
-
-        return $ok;
+        $dst = imagecreatetruecolor($this->maxWidth, $this->maxHeight);
+        imagefill($dst, 0, 0, imagecolorallocate($dst, intdiv($r, 256), intdiv($g, 256), intdiv($b, 256)));
+        return $dst;
     }
 
     /** @return array<int,array{id:string,type:string,path:string,ext:string,mtime:int}> */

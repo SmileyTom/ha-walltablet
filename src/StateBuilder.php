@@ -81,6 +81,7 @@ final class StateBuilder
                     (string) $this->readState($states[$control['note_center_link'] ?? ''] ?? null, '')
                 ),
             ],
+            'image_background' => $this->imageBackground($states, $control),
             'buttons_visible' => $this->readBool($states[$control['buttons_visible'] ?? ''] ?? null, true),
             'menu_auto_hide_seconds' => (int) $this->config->get('menu_auto_hide_seconds', 60),
             'cameras' => $this->buildCameras($states, $cameras),
@@ -99,6 +100,31 @@ final class StateBuilder
         }
 
         return $payload;
+    }
+
+    /**
+     * How the slideshow fills the area a photo leaves free: from the optional
+     * HA helper control_entities.image_background, else (not configured,
+     * unknown, unreadable) slideshow.image_background from config.php, which
+     * is blur unless set otherwise.
+     *
+     * @param array<string, array{state:string,attributes:array<string,mixed>}|null> $states
+     * @param array<string,string> $control
+     */
+    private function imageBackground(array $states, array $control): string
+    {
+        $fallback = BackgroundRepository::normalizeFillMode(
+            (string) ($this->config->getArray('slideshow')['image_background'] ?? ''),
+            BackgroundRepository::FILL_BLUR
+        );
+        $entity = $control['image_background'] ?? '';
+        if ($entity === '') {
+            return $fallback;
+        }
+        return BackgroundRepository::normalizeFillMode(
+            (string) $this->readState($states[$entity] ?? null, ''),
+            $fallback
+        );
     }
 
     /**

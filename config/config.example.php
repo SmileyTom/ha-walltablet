@@ -113,6 +113,11 @@ return [
         // (date=…&t=…&cams=…). Gesetzt und Notiz sichtbar → die Notiz ist
         // antippbar und öffnet das Archiv genau dort (archive.url nötig).
         'note_center_link' => 'input_text.walltablet_note_center_link',
+        // Optional: wie die Diashow den Rand füllt, wenn ein Foto das Tablet
+        // nicht ausfüllt. input_select mit den Optionen unscharf / schwarz /
+        // durchschnittsfarbe. Nur eintragen, wenn der Helper existiert (siehe
+        // Hinweis unten); ohne ihn gilt slideshow.image_background.
+        // 'image_background' => 'input_select.walltablet_bildrand',
         // 'background_mode' bewusst noch nicht verdrahtet — siehe README
         // "Bekannte Einschränkungen". Referenzieren, bevor der Helper
         // existiert, würde jeden state.php-Request faelschlich als stale
@@ -125,6 +130,13 @@ return [
         'cache_dir'         => __DIR__ . '/../cache/backgrounds',
         'max_width'         => 1920,
         'max_height'        => 1200,
+        // Rand bei Fotos, die das Tablet nicht ausfüllen: 'blur' (das Foto
+        // selbst, unscharf — Standard), 'average' (Durchschnittsfarbe des
+        // Fotos) oder 'black' (schwarz). Der Rand wird auf dem Server in ein max_width×max_height
+        // großes Bild eingerechnet — beide Werte sollten daher der Auflösung
+        // des Tablets entsprechen. Gilt nur, solange
+        // control_entities.image_background nichts anderes sagt.
+        'image_background'  => 'blur',
         // Optionaler vorhandener HA-Helper zur Steuerung des Bildwechsel-
         // Intervalls (Sekunden) — wird nur gelesen, nie verändert. Leer
         // lassen ('') um ausschließlich default_interval zu verwenden.

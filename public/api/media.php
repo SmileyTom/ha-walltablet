@@ -22,7 +22,13 @@ if ($item === null) {
     jsonResponse(['error' => 'not_found'], 404);
 }
 
-$path = $repo->servePath($item);
+// bg: how the area a photo leaves free is filled (BackgroundRepository::FILL_MODES).
+// Part of the URL so the long-lived browser cache keeps the variants apart.
+$fill = is_string($_GET['bg'] ?? null) && in_array($_GET['bg'], BackgroundRepository::FILL_MODES, true)
+    ? $_GET['bg']
+    : BackgroundRepository::FILL_BLACK;
+
+$path = $repo->servePath($item, $fill);
 if (!is_file($path)) {
     jsonResponse(['error' => 'not_found'], 404);
 }
