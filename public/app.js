@@ -84,6 +84,7 @@ let slideshowIndex = 0;
 let upcomingIndex = 0;
 let slideshowTimer = null;
 let slideIntervalMs = SLIDE_INTERVAL_MS_FALLBACK;
+let imageBackground = 'black'; // black | blur | average — see slideUrl()
 let currentSlotIsA = true;
 let slideHistory = []; // indices shown before the current one, oldest first — "back" pops this
 const SLIDE_HISTORY_MAX = 50;
@@ -160,6 +161,13 @@ function applyState(data) {
   }
   if (typeof data.camera_motion_hold_seconds === 'number' && data.camera_motion_hold_seconds > 0) {
     cameraMotionHoldMs = data.camera_motion_hold_seconds * 1000;
+  }
+
+  const background = typeof data.image_background === 'string' ? data.image_background : 'black';
+  if (background !== imageBackground) {
+    imageBackground = background;
+    // applies from the next photo on: fetch that one again in the new look
+    if (slideshowItems.length > 0) preloadNext(upcomingIndex);
   }
 
   const mode = data.mode || 'dashboard';
@@ -636,7 +644,7 @@ function showSlide(index) {
     el.load();
   } else {
     el.onload = reveal;
-    el.src = item.url;
+    el.src = slideUrl(item);
   }
 
   // Decide the *next* slide now (not at tick time) so the preloaded image and
@@ -729,12 +737,20 @@ function pickNextIndex(currentIndex) {
   return next;
 }
 
+// Photos that don't have the tablet's shape get their free area filled in on
+// the server (state.php image_background, set in HA): the mode is part of
+// the URL, the tablet itself still just shows one image.
+function slideUrl(item) {
+  if (item.type !== 'image' || imageBackground === 'black') return item.url;
+  return item.url + (item.url.includes('?') ? '&' : '?') + 'bg=' + encodeURIComponent(imageBackground);
+}
+
 function preloadNext(index) {
   if (slideshowItems.length === 0) return;
   const item = slideshowItems[index % slideshowItems.length];
   if (item.type === 'image') {
     const preload = new Image();
-    preload.src = item.url;
+    preload.src = slideUrl(item);
   }
   // Videos are small enough (per deployment) to fetch on demand when shown;
   // preloading a second <video> element would double decoder/memory pressure

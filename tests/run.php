@@ -369,6 +369,66 @@ echo "\n== BackgroundRepository: opaque IDs, no path traversal ==\n";
     check('resolve() accepts a real listed id', $resolved !== null, $failures, $passed);
 }
 
+echo "\n== BackgroundRepository: filling the area a photo leaves free ==\n";
+{
+    check('German helper option maps to blur', BackgroundRepository::normalizeFillMode('unscharf') === 'blur', $failures, $passed);
+    check('German helper option maps to average', BackgroundRepository::normalizeFillMode('Durchschnittsfarbe') === 'average', $failures, $passed);
+    check('German helper option maps to black', BackgroundRepository::normalizeFillMode('schwarz', 'blur') === 'black', $failures, $passed);
+    check('unknown value gives the fallback', BackgroundRepository::normalizeFillMode('unavailable', 'blur') === 'blur', $failures, $passed);
+    check('unknown value and unknown fallback give black', BackgroundRepository::normalizeFillMode('', 'nonsense') === 'black', $failures, $passed);
+
+    if (!extension_loaded('gd')) {
+        echo "  skip - GD not loaded\n";
+    } else {
+        $fixtureDir = sys_get_temp_dir() . '/wt_test_fill_' . uniqid();
+        mkdir($fixtureDir);
+        // a red portrait photo, and one that already has the target's shape
+        $portrait = imagecreatetruecolor(300, 600);
+        imagefill($portrait, 0, 0, imagecolorallocate($portrait, 200, 30, 30));
+        imagejpeg($portrait, $fixtureDir . '/portrait.jpg', 95);
+        $full = imagecreatetruecolor(1600, 1200);
+        imagejpeg($full, $fixtureDir . '/full.jpg', 95);
+
+        $config = makeTempConfig([
+            'slideshow' => [
+                'source_dir' => $fixtureDir,
+                'cache_dir' => sys_get_temp_dir() . '/wt_test_fillcache_' . uniqid(),
+                'max_width' => 800,
+                'max_height' => 600,
+            ],
+        ]);
+        $repo = new BackgroundRepository($config);
+        $byName = [];
+        foreach ($repo->listMedia('sequential') as $listed) {
+            $item = $repo->resolve($listed['id']);
+            $byName[basename($item['path'])] = $item;
+        }
+
+        $black = getimagesize($repo->servePath($byName['portrait.jpg']));
+        check('black keeps the photo in its own shape', $black[0] === 300 && $black[1] === 600, $failures, $passed);
+
+        foreach (['blur', 'average'] as $mode) {
+            $path = $repo->servePath($byName['portrait.jpg'], $mode);
+            $size = getimagesize($path);
+            check("$mode gives a picture of the full target size", $size[0] === 800 && $size[1] === 600, $failures, $passed);
+            $img = imagecreatefromjpeg($path);
+            $edge = imagecolorat($img, 20, 300);
+            $center = imagecolorat($img, 400, 300);
+            check("$mode fills the border with the photo's colour, not black", (($edge >> 16) & 0xFF) > 100 && (($edge >> 8) & 0xFF) < 90, $failures, $passed);
+            check("$mode keeps the photo itself in the middle", (($center >> 16) & 0xFF) > 180, $failures, $passed);
+        }
+        check('the variants are separate cache files', $repo->servePath($byName['portrait.jpg'], 'blur') !== $repo->servePath($byName['portrait.jpg'], 'average'), $failures, $passed);
+        check('a second request is served from the cache', $repo->servePath($byName['portrait.jpg'], 'blur') === $repo->servePath($byName['portrait.jpg'], 'blur'), $failures, $passed);
+        check(
+            'a photo that already fills the target gets no second file',
+            $repo->servePath($byName['full.jpg'], 'blur') === $repo->servePath($byName['full.jpg']),
+            $failures,
+            $passed
+        );
+        check('an unknown mode is served as black', $repo->servePath($byName['portrait.jpg'], 'nonsense') === $repo->servePath($byName['portrait.jpg']), $failures, $passed);
+    }
+}
+
 echo "\n== CameraGateway: unknown camera IDs are rejected ==\n";
 {
     $config = makeTempConfig();
